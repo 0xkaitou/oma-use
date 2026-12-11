@@ -44,6 +44,11 @@ oma-use bg start --size 1920x1080
 oma-use bg run --wait -- foot -e btop
 oma-use bg run --wait -- chromium https://omarchy.org
 
+# 1-frame atomic tiling inside the hidden display (zero touch to your live workspaces)
+oma-use bg batch "swap 5 6" "resize 240 0 5" "layout splitv 6"
+oma-use bg float toggle 5
+oma-use bg fullscreen toggle 5
+
 # Agent's OWN cursor (zwlr_virtual_pointer_v1 — never touches your physical pointer)
 oma-use bg move 640 400
 oma-use bg click 640 400                      # --button right|middle, --double

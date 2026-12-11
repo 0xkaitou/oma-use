@@ -19,8 +19,10 @@ When launching/testing GUI apps, clicking, typing, or browsing in the background
 oma-use bg start [--size 1920x1080]
 oma-use bg run --wait -- foot -e btop          # Chromium/Brave get an isolated profile automatically
 oma-use bg windows [--json]
+oma-use bg batch "swap 5 6" "resize 200 0 5" "layout splitv 6"   # 1-frame atomic tiling inside bg
+oma-use bg split|move|swap|resize|float|fullscreen|layout ...
 oma-use bg click 640 400 [--button right] [--double]
-oma-use bg move 640 400
+oma-use bg move 640 400                        # cursor move (or `move left <id>` for window move)
 oma-use bg scroll 3 [640 400]                  # +down / -up
 oma-use bg drag 200 300 700 300 [--steps 12]
 oma-use bg type "hello"

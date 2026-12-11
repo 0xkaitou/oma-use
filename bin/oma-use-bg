@@ -49,12 +49,21 @@ Lifecycle:
   env                               Print shell exports for the hidden display
   clean                             Close all windows inside the hidden display
 
-Apps & Windows:
+Apps & Atomic Tiling (inside hidden display):
   run [--wait] [--timeout SEC] [--json] -- <cmd...>
                                     Run an app inside the hidden display (isolates Chromium profiles)
   windows|ls [--json]               List open windows in the hidden display
   focus <id|query>                  Focus a window inside the hidden display
   close [id|query]                  Close a window inside the hidden display
+  batch <op>...                     Run multiple tiling ops in ONE atomic Sway IPC frame
+  split <h|v|toggle> [id|query]     Set or toggle split orientation
+  move <l|r|u|d> [id|query]         Move a tiled window in a direction
+  swap <id1|query> <id2|query>      Swap two containers directly
+  resize <dx> <dy> [id|query]       Resize window by signed pixels (dx dy)
+  float <on|off|toggle> [id|query]  Toggle or set floating state
+  fullscreen [on|off|toggle] [id]   Toggle or set fullscreen state
+  layout <splith|splitv|tabbed|stacking|toggle> [id|query]
+                                    Change container layout mode
 
 Own Cursor & Keyboard (NEVER touches user's live seat):
   move <x> <y>                      Move hidden display's own cursor
@@ -441,6 +450,153 @@ cmd_clean() {
   echo "cleaned"
 }
 
+bg_norm_dir() {
+  case "$1" in
+    l|left)  printf 'left' ;;
+    r|right) printf 'right' ;;
+    u|up)    printf 'up' ;;
+    d|down)  printf 'down' ;;
+    *)       return 1 ;;
+  esac
+}
+
+bg_compile_op() {
+  # Translates one high-level op string into a Sway IPC command fragment (stdout)
+  local raw="$1"
+  local parts=()
+  read -r -a parts <<<"$raw"
+  (( ${#parts[@]} > 0 )) || return 0
+  local action="${parts[0]}"
+  local prefix="" cid=""
+
+  case "$action" in
+    focus)
+      (( ${#parts[@]} == 2 )) || { echo "Invalid op: $raw" >&2; return 1; }
+      cid=$(resolve_bg_con_id "${parts[1]}")
+      printf '[con_id=%s] focus' "$cid" ;;
+    close)
+      if (( ${#parts[@]} == 2 )); then
+        cid=$(resolve_bg_con_id "${parts[1]}")
+        printf '[con_id=%s] kill' "$cid"
+      else
+        printf 'kill'
+      fi ;;
+    split)
+      local mode="${parts[1]:-toggle}"
+      case "$mode" in
+        h|horizontal|splith) mode="horizontal" ;;
+        v|vertical|splitv)   mode="vertical" ;;
+        toggle|t)            mode="toggle" ;;
+        *) echo "Invalid split mode in op: $raw (expected h|v|toggle)" >&2; return 1 ;;
+      esac
+      if (( ${#parts[@]} == 3 )); then
+        cid=$(resolve_bg_con_id "${parts[2]}")
+        prefix="[con_id=$cid] "
+      fi
+      printf '%ssplit %s' "$prefix" "$mode" ;;
+    move)
+      (( ${#parts[@]} == 2 || ${#parts[@]} == 3 )) || { echo "Invalid op: $raw" >&2; return 1; }
+      local dir
+      dir=$(bg_norm_dir "${parts[1]}") || { echo "Invalid direction in op: $raw" >&2; return 1; }
+      if (( ${#parts[@]} == 3 )); then
+        cid=$(resolve_bg_con_id "${parts[2]}")
+        prefix="[con_id=$cid] "
+      fi
+      printf '%smove %s' "$prefix" "$dir" ;;
+    swap)
+      (( ${#parts[@]} == 3 )) || { echo "Invalid op: $raw (expected: swap <id1|query> <id2|query>)" >&2; return 1; }
+      local c1 c2
+      c1=$(resolve_bg_con_id "${parts[1]}")
+      c2=$(resolve_bg_con_id "${parts[2]}")
+      printf '[con_id=%s] swap container with con_id %s' "$c1" "$c2" ;;
+    resize)
+      (( ${#parts[@]} == 3 || ${#parts[@]} == 4 )) || { echo "Invalid op: $raw (expected: resize <dx> <dy> [id|query])" >&2; return 1; }
+      local dx="${parts[1]}" dy="${parts[2]}"
+      [[ $dx =~ ^[+-]?[0-9]+$ && $dy =~ ^[+-]?[0-9]+$ ]] || { echo "Invalid delta in op: $raw" >&2; return 1; }
+      if (( ${#parts[@]} == 4 )); then
+        cid=$(resolve_bg_con_id "${parts[3]}")
+        prefix="[con_id=$cid] "
+      fi
+      local cmds=()
+      local nx="${dx#+}" ny="${dy#+}"
+      if (( nx > 0 )); then
+        cmds+=("${prefix}resize grow width ${nx} px")
+      elif (( nx < 0 )); then
+        cmds+=("${prefix}resize shrink width $((-nx)) px")
+      fi
+      if (( ny > 0 )); then
+        cmds+=("${prefix}resize grow height ${ny} px")
+      elif (( ny < 0 )); then
+        cmds+=("${prefix}resize shrink height $((-ny)) px")
+      fi
+      local joined="" c
+      for c in "${cmds[@]}"; do joined+="${joined:+ ; }$c"; done
+      printf '%s' "$joined" ;;
+    float)
+      local mode="${parts[1]:-toggle}"
+      case "$mode" in
+        on|enable)   mode="enable" ;;
+        off|disable) mode="disable" ;;
+        toggle)      mode="toggle" ;;
+        *) echo "Invalid float mode in op: $raw" >&2; return 1 ;;
+      esac
+      if (( ${#parts[@]} == 3 )); then
+        cid=$(resolve_bg_con_id "${parts[2]}")
+        prefix="[con_id=$cid] "
+      fi
+      printf '%sfloating %s' "$prefix" "$mode" ;;
+    fullscreen)
+      local mode="${parts[1]:-toggle}"
+      case "$mode" in
+        on|enable)   mode="enable" ;;
+        off|disable) mode="disable" ;;
+        toggle)      mode="toggle" ;;
+        *) echo "Invalid fullscreen mode in op: $raw" >&2; return 1 ;;
+      esac
+      if (( ${#parts[@]} == 3 )); then
+        cid=$(resolve_bg_con_id "${parts[2]}")
+        prefix="[con_id=$cid] "
+      fi
+      printf '%sfullscreen %s' "$prefix" "$mode" ;;
+    layout)
+      local mode="${parts[1]:-toggle}"
+      case "$mode" in
+        splith|splitv|tabbed|stacking|toggle) ;;
+        *) echo "Invalid layout in op: $raw" >&2; return 1 ;;
+      esac
+      if (( ${#parts[@]} == 3 )); then
+        cid=$(resolve_bg_con_id "${parts[2]}")
+        prefix="[con_id=$cid] "
+      fi
+      printf '%slayout %s' "$prefix" "$mode" ;;
+    *)
+      echo "Unknown bg batch op: $raw" >&2
+      return 1 ;;
+  esac
+}
+
+cmd_batch() {
+  load_bg_env
+  (( $# > 0 )) || { echo "Usage: oma-use bg batch <op>..." >&2; exit 1; }
+  local joined="" frag op
+  for op in "$@"; do
+    frag=$(bg_compile_op "$op") || exit 1
+    [[ -n $frag ]] && joined+="${joined:+ ; }$frag"
+  done
+  [[ -n $joined ]] || exit 0
+  SWAYSOCK="$BG_SWAYSOCK" swaymsg "$joined" >/dev/null
+}
+
+cmd_single_op() {
+  load_bg_env
+  local op_name="$1"
+  shift
+  local frag
+  frag=$(bg_compile_op "$op_name $*") || exit 1
+  [[ -n $frag ]] || exit 0
+  SWAYSOCK="$BG_SWAYSOCK" swaymsg "$frag" >/dev/null
+}
+
 cmd_move() {
   load_bg_env
   local x="${1:-}" y="${2:-}"
@@ -703,7 +859,16 @@ case "$sub" in
   focus)             cmd_focus "$@" ;;
   close)             cmd_close "$@" ;;
   clean)             cmd_clean "$@" ;;
-  move)              cmd_move "$@" ;;
+  batch)             cmd_batch "$@" ;;
+  split|swap|resize|float|fullscreen|layout)
+                     cmd_single_op "$sub" "$@" ;;
+  move)
+    if [[ ${1:-} =~ ^[0-9]+$ && ${2:-} =~ ^[0-9]+$ ]]; then
+      cmd_move "$@"
+    else
+      cmd_single_op move "$@"
+    fi ;;
+  pmove|cursor-move) cmd_move "$@" ;;
   click)             cmd_click "$@" ;;
   scroll)            cmd_scroll "$@" ;;
   drag)              cmd_drag "$@" ;;
