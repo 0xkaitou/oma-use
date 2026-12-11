@@ -4,8 +4,8 @@
 
 Two flagship capabilities in one tiny Bash + `jq` toolkit (zero Python venvs, zero Rust builds, zero root, **zero MCP context-window tax**):
 
-1. **Zero-Interruption Hidden Background Display (`oma-use bg`):** Give background agents their **own Wayland display, own virtual mouse cursor, own keyboard, own clipboard, own private D-Bus, and isolated Chromium profile** — so agents can open apps, click, drag, scroll, type, screenshot, and record 60fps video while you keep working on your screen completely undisturbed.
-2. **20ms 1-Frame Atomic Tiling & Live Desktop Control (`oma-use`):** Inspect your live desktop in 1 call (`state`), execute complex multi-window rearranges in a single ~20ms `hyprctl --batch` compositor frame without stealing focus (`batch`), record persistent multi-turn 60fps videos (`record`), and search live Omarchy commands & Hyprland Lua bindings (`find`).
+1. **Zero-Interruption Hidden Background Display (`oma-use bg`):** Give background agents their **own Wayland display, own virtual mouse cursor, own keyboard, own clipboard, own private D-Bus + isolated AT-SPI2 accessibility bus, and isolated Chromium/Firefox profiles** — so agents can inspect UI elements semantically (`tree`, `--som`), click/type by name or ref (`--ref` / `--name`), tile atomically, screenshot, and record 60fps video while you keep working completely undisturbed.
+2. **20ms 1-Frame Atomic Tiling & Zero-Root Live Desktop Control (`oma-use`):** Inspect your live desktop in 1 call (`state`), execute complex multi-window rearranges in a single ~20ms `hyprctl --batch` compositor frame without stealing focus (`batch`), click/scroll/drag via native `zwlr_virtual_pointer_v1` with zero `ydotool`/sudo, overlay pixel grids (`shot --grid`), record persistent multi-turn 60fps videos (`record`), and search live Omarchy commands & Hyprland Lua bindings (`find`).
 
 ## Benchmark: Complex 8-Op Rearrange + Restore (16 Hyprland Ops)
 
@@ -48,6 +48,14 @@ oma-use bg run --wait -- chromium https://omarchy.org
 oma-use bg batch "swap 5 6" "resize 240 0 5" "layout splitv 6"
 oma-use bg float toggle 5
 oma-use bg fullscreen toggle 5
+
+# Semantic in-window UI targeting (isolated AT-SPI2 + Set-of-Mark — zero pixel guessing)
+oma-use bg tree                                # list clickable/editable elements [1..N] with global screen coords
+oma-use bg shot --som --out /tmp/som.png       # screenshot with numbered emerald [1..N] boxes + ref table
+oma-use bg shot --grid 200 --out /tmp/grid.png # crisp pixel coordinate ruler overlay for canvas/custom UIs
+oma-use bg click --ref 4                       # click element [4] directly from tree / --som
+oma-use bg click --name "Get Omarchy"          # resolve & click by accessible name (optional --role button)
+oma-use bg type --name "Search" --clear --enter "hyprland"
 
 # Agent's OWN cursor (zwlr_virtual_pointer_v1 — never touches your physical pointer)
 oma-use bg move 640 400
@@ -104,9 +112,13 @@ oma-use record start && oma-use record stop --json
 # Launch app/URL/TUI and block until its Hyprland window maps, returning its address
 oma-use launch --url https://omarchy.org --wait --json
 
-# Native Wayland input (send_key_state down/up — no stuck keys)
+# Native Wayland input (zero root / zero ydotool — virtual pointer + send_key_state)
+oma-use click 640 400                         # --button right|middle, --double
+oma-use scroll 3 640 400                      # +down / -up
+oma-use drag 200 300 700 300 --steps 12
 oma-use key ctrl+r --window 0x55a1...
 oma-use type --window 0x55a1... "hello"
+oma-use shot --grid 200 --out /tmp/live-grid.png
 
 # Live discovery over installed `omarchy commands --json` + default Hyprland Lua bindings
 oma-use find screenrecord

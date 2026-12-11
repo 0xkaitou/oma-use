@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-OMA_USE_VERSION="0.1.0"
+OMA_USE_VERSION="0.2.0"
 
 # Resolve script directory (follows symlinks)
 SCRIPT_PATH="${BASH_SOURCE[0]}"
@@ -42,6 +42,21 @@ helper_bin() {
   fi
 }
 
+lib_file() {
+  local name="$1" candidate
+  for candidate in \
+    "$OMA_USE_BIN_DIR/../lib/$name" \
+    "$OMA_USE_BIN_DIR/../lib/oma-use/$name" \
+    "${XDG_DATA_HOME:-$HOME/.local/share}/oma-use/$name"; do
+    if [[ -r $candidate ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  echo "oma-use: missing library helper: $name" >&2
+  return 1
+}
+
 usage() {
   cat <<'EOF'
 oma-use — Fast, zero-dependency Computer Use CLI for Omarchy (Hyprland + Wayland)
@@ -53,8 +68,8 @@ Observe:
   state [--workspace ID|active] [--json]         1-call full desktop snapshot (monitors, workspace, windows+proc, layout, recording, cursor)
   windows|ls [--workspace ID|active] [--proc] [--json]
                                                  List windows sorted by workspace and position
-  shot [--monitor NAME|--window ADDR|--region X,Y,W,H] [--scale W] [--out FILE] [--json]
-                                                 Non-interactive Wayland screenshot (grim)
+  shot [--monitor NAME|--window ADDR|--region X,Y,W,H] [--grid [STEP]] [--scale W] [--out FILE] [--json]
+                                                 Non-interactive Wayland screenshot (grim) with optional coordinate grid
 
 Window & Tiling (Hyprland 0.57+ Lua & legacy compatible, zero focus theft):
   batch [--no-restore] <op>...                   Run multiple tiling ops in ONE atomic compositor frame (~20ms)
@@ -64,19 +79,24 @@ Window & Tiling (Hyprland 0.57+ Lua & legacy compatible, zero focus theft):
                                                  Workspace inspection and switching
 
 Capture, Background Desktop & Apps:
-  bg <start|stop|status|run|windows|click|move|scroll|drag|type|key|clip|shot|record|clean> ...
-                                                 Isolated hidden desktop (own cursor, keyboard, clipboard — zero interruption)
+  bg <start|stop|status|run|tree|click|type|shot|record|batch|...> ...
+                                                 Isolated hidden desktop (own cursor/keyboard/clipboard + AT-SPI2 tree & --som)
   record <start|stop|status> ...                 Agent-safe persistent screen recording (survives across tool calls)
   launch <target> [--url|--tui|--app] [--wait] [--timeout SEC] [--json]
                                                  Launch app/URL/TUI and optionally wait for its window address
 
-Input, Clipboard & Discovery:
+Input, Clipboard & Discovery (zero root / zero ydotool):
+  click <x> <y> [--button left|right|middle] [--double]
+                                                 Live Wayland click via zwlr_virtual_pointer_v1
+  scroll <notches> [x y]                         Live Wayland scroll (+down / -up)
+  drag <x1> <y1> <x2> <y2> [--steps 12] [--button left]
+                                                 Live Wayland pointer drag
   key <combo> [--window ADDR]                    Send key chord (e.g. ctrl+r, alt+t, Return) via Hyprland/wtype
   type <text> [--window ADDR]                    Type text via native Wayland wtype
   cursor [pos|move X Y]                          Read or move cursor coordinates
   clip <get|set> [text]                          Wayland clipboard helper (wl-paste / wl-copy)
   find <query> [--json]                          Search live omarchy commands & Hyprland Lua bindings
-  doctor [--json]                                Check stock Omarchy/Wayland capabilities and Hyprland mode
+  doctor [--json]                                Check stock Omarchy/Wayland/AT-SPI2 capabilities and Hyprland mode
   version                                        Show version
 
 Run `oma-use <command> --help` for details on any command.
@@ -299,7 +319,7 @@ EOF
 
 # ---------- shot ----------
 cmd_shot() {
-  local monitor="" win_addr="" region="" out="" scale="" json=false
+  local monitor="" win_addr="" region="" out="" scale="" grid=0 json=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -m|--monitor) monitor="${2:-}"; shift 2 ;;
@@ -310,15 +330,22 @@ cmd_shot() {
       --region=*)   region="${1#*=}"; shift ;;
       -s|--scale)   scale="${2:-}"; shift 2 ;;
       --scale=*)    scale="${1#*=}"; shift ;;
+      --grid)
+        if [[ ${2:-} =~ ^[0-9]+$ ]]; then
+          grid="$2"; shift 2
+        else
+          grid=200; shift
+        fi ;;
+      --grid=*)     grid="${1#*=}"; shift ;;
       -o|--out)     out="${2:-}"; shift 2 ;;
       --out=*)      out="${1#*=}"; shift ;;
       -j|--json)    json=true; shift ;;
       -h|--help)
         cat >&2 <<'EOF'
-Usage: oma-use shot [--monitor NAME|--window ADDR|--region X,Y,W,H] [--scale WIDTH] [--out PATH] [--json]
+Usage: oma-use shot [--monitor NAME|--window ADDR|--region X,Y,W,H] [--grid [STEP]] [--scale WIDTH] [--out PATH] [--json]
 
 Take an instant, non-interactive Wayland screenshot via grim (no picker, no editor, no clipboard touch).
-Defaults to the focused monitor.
+Defaults to the focused monitor. Use --grid [STEP] to overlay pixel coordinates.
 EOF
         exit 0 ;;
       *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -355,6 +382,12 @@ EOF
     [[ -n $monitor ]] || { echo "No monitor found" >&2; exit 1; }
     grim -o "$monitor" "$out"
     target_desc="monitor:$monitor"
+  fi
+
+  if (( grid > 0 )); then
+    local a11y_py
+    a11y_py=$(lib_file oma-use-a11y.py)
+    python3 "$a11y_py" annotate --in "$out" --out "$out" --grid "$grid"
   fi
 
   if [[ -n $scale ]]; then
@@ -789,6 +822,103 @@ cmd_type() {
   fi
 }
 
+# ---------- live zero-root Wayland pointer (click / scroll / drag) ----------
+live_desktop_bounds() {
+  hyprctl monitors -j | jq -r '
+    if length == 0 then "0 0 1920 1080"
+    else
+      (map(.x) | min) as $minx |
+      (map(.y) | min) as $miny |
+      (map(.x + (.width / (.scale // 1))) | max) as $maxx |
+      (map(.y + (.height / (.scale // 1))) | max) as $maxy |
+      "\($minx | floor) \($miny | floor) \(($maxx - $minx) | floor) \(($maxy - $miny) | floor)"
+    end
+  '
+}
+
+cmd_click() {
+  local x="" y="" button="left" dbl=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --button) button="${2:-left}"; shift 2 ;;
+      --double) dbl=true; shift ;;
+      -h|--help)
+        echo "Usage: oma-use click <x> <y> [--button left|right|middle] [--double]" >&2
+        echo "Click on the live Hyprland desktop via native Wayland zwlr_virtual_pointer_v1 (zero root)." >&2
+        exit 0 ;;
+      *)
+        if [[ -z $x ]]; then x="$1"; else y="$1"; fi
+        shift ;;
+    esac
+  done
+  [[ $x =~ ^-?[0-9]+$ && $y =~ ^-?[0-9]+$ ]] || {
+    echo "Usage: oma-use click <x> <y> [--button left|right|middle] [--double]" >&2
+    exit 1
+  }
+  local ptr_py minx miny w h rx ry
+  ptr_py=$(lib_file oma-use-bg-pointer.py)
+  read -r minx miny w h < <(live_desktop_bounds)
+  rx=$(( x - minx ))
+  ry=$(( y - miny ))
+  (( rx < 0 )) && rx=0
+  (( ry < 0 )) && ry=0
+  local args=(click "$rx" "$ry" --width "$w" --height "$h" --button "$button")
+  [[ $dbl == true ]] && args+=(--double)
+  python3 "$ptr_py" "${args[@]}"
+}
+
+cmd_scroll() {
+  local notches="${1:-}" x="${2:-}" y="${3:-}"
+  if [[ $notches == "-h" || $notches == "--help" ]]; then
+    echo "Usage: oma-use scroll <notches> [x y]" >&2
+    exit 0
+  fi
+  [[ $notches =~ ^[+-]?[0-9]+$ ]] || { echo "Usage: oma-use scroll <notches> [x y]" >&2; exit 1; }
+  local ptr_py minx miny w h
+  ptr_py=$(lib_file oma-use-bg-pointer.py)
+  read -r minx miny w h < <(live_desktop_bounds)
+  local args=(scroll "$notches" --width "$w" --height "$h")
+  if [[ -n $x && -n $y ]]; then
+    [[ $x =~ ^-?[0-9]+$ && $y =~ ^-?[0-9]+$ ]] || { echo "Usage: oma-use scroll <notches> [x y]" >&2; exit 1; }
+    local rx=$(( x - minx )) ry=$(( y - miny ))
+    (( rx < 0 )) && rx=0
+    (( ry < 0 )) && ry=0
+    args+=(--x "$rx" --y "$ry")
+  fi
+  python3 "$ptr_py" "${args[@]}"
+}
+
+cmd_drag() {
+  local x1="" y1="" x2="" y2="" steps=12 button="left"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --steps)  steps="${2:-12}"; shift 2 ;;
+      --button) button="${2:-left}"; shift 2 ;;
+      -h|--help)
+        echo "Usage: oma-use drag <x1> <y1> <x2> <y2> [--steps 12] [--button left]" >&2
+        exit 0 ;;
+      *)
+        if [[ -z $x1 ]]; then x1="$1"
+        elif [[ -z $y1 ]]; then y1="$1"
+        elif [[ -z $x2 ]]; then x2="$1"
+        else y2="$1"
+        fi
+        shift ;;
+    esac
+  done
+  [[ $x1 =~ ^-?[0-9]+$ && $y1 =~ ^-?[0-9]+$ && $x2 =~ ^-?[0-9]+$ && $y2 =~ ^-?[0-9]+$ ]] || {
+    echo "Usage: oma-use drag <x1> <y1> <x2> <y2> [--steps 12] [--button left]" >&2
+    exit 1
+  }
+  local ptr_py minx miny w h
+  ptr_py=$(lib_file oma-use-bg-pointer.py)
+  read -r minx miny w h < <(live_desktop_bounds)
+  local rx1=$(( x1 - minx )) ry1=$(( y1 - miny )) rx2=$(( x2 - minx )) ry2=$(( y2 - miny ))
+  (( rx1 < 0 )) && rx1=0; (( ry1 < 0 )) && ry1=0
+  (( rx2 < 0 )) && rx2=0; (( ry2 < 0 )) && ry2=0
+  python3 "$ptr_py" drag "$rx1" "$ry1" "$rx2" "$ry2" --width "$w" --height "$h" --steps "$steps" --button "$button"
+}
+
 # ---------- cursor ----------
 cmd_cursor() {
   local sub="${1:-pos}"
@@ -907,6 +1037,17 @@ cmd_doctor() {
     p=$(command -v "$t" 2>/dev/null || true)
     rows+=("$(jq -n --arg name "$t" --arg path "$p" '{name: $name, present: ($path != ""), path: $path}')")
   done
+  local atspi_reg=""
+  for p in /usr/lib/at-spi2-registryd /usr/libexec/at-spi2-registryd; do
+    [[ -x $p ]] && { atspi_reg="$p"; break; }
+  done
+  local atspi_py=false
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import gi; gi.require_version('Atspi','2.0'); from gi.repository import Atspi" >/dev/null 2>&1; then
+    atspi_py=true
+  fi
+  local atspi_ok=false
+  [[ -n $atspi_reg && $atspi_py == true ]] && atspi_ok=true
+  rows+=("$(jq -n --arg path "$atspi_reg" --argjson ok "$atspi_ok" '{name: "at-spi2", present: $ok, path: $path}')")
   local tools_json
   tools_json=$(printf '%s\n' "${rows[@]}" | jq -s '.')
 
@@ -939,6 +1080,9 @@ case "$sub" in
   shot|screenshot) cmd_shot "$@" ;;
   record|rec)      cmd_record "$@" ;;
   launch|open)     cmd_launch "$@" ;;
+  click)           cmd_click "$@" ;;
+  scroll)          cmd_scroll "$@" ;;
+  drag)            cmd_drag "$@" ;;
   key)             cmd_key "$@" ;;
   type)            cmd_type "$@" ;;
   cursor)          cmd_cursor "$@" ;;

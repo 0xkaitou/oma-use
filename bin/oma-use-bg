@@ -26,6 +26,17 @@ for candidate in \
 done
 [[ -n $POINTER_HELPER ]] || { echo "oma-use bg: missing oma-use-bg-pointer.py" >&2; exit 1; }
 
+A11Y_HELPER=""
+for candidate in \
+  "$OMA_USE_BIN_DIR/../lib/oma-use-a11y.py" \
+  "$OMA_USE_BIN_DIR/../lib/oma-use/oma-use-a11y.py" \
+  "${XDG_DATA_HOME:-$HOME/.local/share}/oma-use/oma-use-a11y.py"; do
+  if [[ -r $candidate ]]; then
+    A11Y_HELPER="$candidate"
+    break
+  fi
+done
+
 BG_STATE_DIR="${OMA_USE_BG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/oma-use/bg}"
 BG_RT_DIR="${OMA_USE_BG_RT_DIR:-${XDG_RUNTIME_DIR:-/tmp}/oma-use-bg}"
 BG_UNIT="oma-use-bg.service"
@@ -33,6 +44,7 @@ BG_POINTER_UNIT="oma-use-bg-pointer.service"
 BG_REC_UNIT="oma-use-bg-record.service"
 BG_ENV_FILE="$BG_STATE_DIR/env"
 BG_REC_STATE="$BG_STATE_DIR/record.json"
+BG_REFS_FILE="$BG_STATE_DIR/refs.json"
 BG_CHROME_PROFILE="$BG_STATE_DIR/chromium-profile"
 
 usage() {
@@ -65,18 +77,21 @@ Apps & Atomic Tiling (inside hidden display):
   layout <splith|splitv|tabbed|stacking|toggle> [id|query]
                                     Change container layout mode
 
-Own Cursor & Keyboard (NEVER touches user's live seat):
+Own Cursor, Keyboard & Semantic UI Targeting (NEVER touches user's live seat):
+  tree [--window QUERY] [--all] [--json]
+                                    Inspect live AT-SPI2 UI elements with refs [1..N] & screen coords
   move <x> <y>                      Move hidden display's own cursor
-  click <x> <y> [--button left|right|middle] [--double]
+  click <x> <y> | --ref N | --name QUERY [--role ROLE] [--button left|right|middle] [--double]
   scroll <notches> [x y]            Scroll (+down / -up) on hidden display's own pointer
   drag <x1> <y1> <x2> <y2> [--steps 12] [--button left]
-  type <text>                       Type into hidden display's own keyboard (wtype)
+  type [--ref N | --name QUERY] [--clear] [--enter] <text>
+                                    Type into hidden display's own keyboard (wtype)
   key <combo...>                    Send key(s) (e.g. Return, ctrl+l, ctrl+shift+t)
   clip <get|set> [text]             Hidden display's own clipboard (never user's)
 
 Capture & Proof:
-  shot [--window QUERY] [--scale W] [--out FILE] [--json]
-                                    Live screenshot of hidden display via grim
+  shot [--window QUERY] [--scale W] [--som] [--grid [STEP]] [--out FILE] [--json]
+                                    Live screenshot (with optional Set-of-Mark tags or pixel grid)
   record <start|stop|status> [--out FILE] [--json]
                                     Live 60fps MP4 recording of hidden display via wf-recorder
   live-fingerprint                  Hash live Hyprland focus + cursor (for zero-interference proof)
@@ -152,7 +167,7 @@ seat seat0 hide_cursor 0
 xwayland enable
 EOF
 
-  # Boot isolated headless sway inside its own runtime dir + private D-Bus session.
+  # Boot isolated headless sway inside its own runtime dir + private D-Bus + isolated AT-SPI2 bus.
   # Try GPU gles2 on render node first; fall back to pixman if unavailable.
   local boot_script="$BG_STATE_DIR/boot.sh"
   cat >"$boot_script" <<'BOOT'
@@ -161,12 +176,33 @@ set -euo pipefail
 RT="$1"
 CFG="$2"
 STATE="$3"
-unset SWAYSOCK I3SOCK WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE
+unset SWAYSOCK I3SOCK WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE AT_SPI_BUS_ADDRESS
 export XDG_RUNTIME_DIR="$RT"
 exec dbus-run-session -- bash -c '
-  printf "BG_DBUS=%q\n" "${DBUS_SESSION_BUS_ADDRESS:-}" >"$1/dbus.env"
-  exec sway -c "$2"
-' _ "$STATE" "$CFG"
+  RT="$1"; CFG="$2"; STATE="$3"
+  printf "BG_DBUS=%q\n" "${DBUS_SESSION_BUS_ADDRESS:-}" >"$STATE/dbus.env"
+  # Start isolated AT-SPI2 accessibility bus + registry inside this cgroup if available
+  A11Y_CONF="/usr/share/defaults/at-spi2/accessibility.conf"
+  A11Y_REG=""
+  for cand in /usr/lib/at-spi2-registryd /usr/libexec/at-spi2-registryd; do
+    [[ -x $cand ]] && { A11Y_REG="$cand"; break; }
+  done
+  if [[ -r $A11Y_CONF && -n $A11Y_REG ]] && command -v dbus-daemon >/dev/null 2>&1; then
+    A11Y_SOCK="$RT/at-spi.sock"
+    rm -f "$A11Y_SOCK"
+    dbus-daemon --config-file="$A11Y_CONF" --address="unix:path=$A11Y_SOCK" --nofork >/dev/null 2>&1 &
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      [[ -S $A11Y_SOCK ]] && break
+      sleep 0.05
+    done
+    if [[ -S $A11Y_SOCK ]]; then
+      export AT_SPI_BUS_ADDRESS="unix:path=$A11Y_SOCK"
+      "$A11Y_REG" --dbus-name=org.a11y.atspi.Registry >/dev/null 2>&1 &
+      printf "BG_ATSPI=%q\n" "$AT_SPI_BUS_ADDRESS" >>"$STATE/dbus.env"
+    fi
+  fi
+  exec sway -c "$CFG"
+' _ "$RT" "$CFG" "$STATE"
 BOOT
   chmod +x "$boot_script"
 
@@ -211,7 +247,7 @@ BOOT
     exit 1
   fi
 
-  local wdisp="" ssock="" xdisp="" dbus_addr="" f
+  local wdisp="" ssock="" xdisp="" dbus_addr="" atspi_addr="" f
   for f in "$BG_RT_DIR"/wayland-*; do
     [[ -e $f && $f != *.lock ]] && { wdisp=$(basename -- "$f"); break; }
   done
@@ -219,7 +255,7 @@ BOOT
     [[ -e $f ]] && { ssock="$f"; break; }
   done
   [[ -r "$BG_STATE_DIR/dbus.env" ]] && { # shellcheck disable=SC1091
-    source "$BG_STATE_DIR/dbus.env"; dbus_addr="${BG_DBUS:-}"; }
+    source "$BG_STATE_DIR/dbus.env"; dbus_addr="${BG_DBUS:-}"; atspi_addr="${BG_ATSPI:-}"; }
 
   # Detect Xwayland DISPLAY owned by this sway instance if present
   local sway_pid
@@ -234,6 +270,7 @@ BG_WAYLAND_DISPLAY=$(printf '%q' "$wdisp")
 BG_SWAYSOCK=$(printf '%q' "$ssock")
 BG_DISPLAY=$(printf '%q' "$xdisp")
 BG_DBUS_ADDRESS=$(printf '%q' "$dbus_addr")
+BG_ATSPI_ADDRESS=$(printf '%q' "$atspi_addr")
 BG_RENDERER=$(printf '%q' "$renderer")
 EOF
 
@@ -249,7 +286,7 @@ EOF
 cmd_stop() {
   systemctl --user stop "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
   systemctl --user reset-failed "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
-  rm -f "$BG_ENV_FILE" "$BG_REC_STATE" "$BG_RT_DIR"/wayland-* "$BG_RT_DIR"/sway-ipc.*.sock 2>/dev/null || true
+  rm -f "$BG_ENV_FILE" "$BG_REC_STATE" "$BG_REFS_FILE" "$BG_RT_DIR"/wayland-* "$BG_RT_DIR"/sway-ipc.*.sock "$BG_RT_DIR"/at-spi.sock 2>/dev/null || true
   if command -v fusermount3 >/dev/null 2>&1; then
     fusermount3 -uz "$BG_RT_DIR/doc" 2>/dev/null || true
     fusermount3 -uz "$BG_RT_DIR/gvfs" 2>/dev/null || true
@@ -318,6 +355,7 @@ cmd_env() {
   printf 'export SWAYSOCK=%q\n' "$BG_SWAYSOCK"
   [[ -n ${BG_DISPLAY:-} ]] && printf 'export DISPLAY=%q\n' "$BG_DISPLAY"
   [[ -n ${BG_DBUS_ADDRESS:-} ]] && printf 'export DBUS_SESSION_BUS_ADDRESS=%q\n' "$BG_DBUS_ADDRESS"
+  [[ -n ${BG_ATSPI_ADDRESS:-} ]] && printf 'export AT_SPI_BUS_ADDRESS=%q\n' "$BG_ATSPI_ADDRESS"
   printf 'unset HYPRLAND_INSTANCE_SIGNATURE\n'
 }
 
@@ -395,12 +433,19 @@ cmd_run() {
     done
     case "$base" in
       chromium|chromium-browser|google-chrome|google-chrome-stable|brave|brave-browser|vivaldi|microsoft-edge)
+        local extra_flags=()
         if [[ $has_profile == false ]]; then
+          extra_flags+=("--user-data-dir=$BG_CHROME_PROFILE" "--no-first-run" "--ozone-platform=wayland")
+        fi
+        local has_a11y=false
+        for arg in "${cmd[@]:$((bin_idx + 1))}"; do
+          [[ $arg == "--force-renderer-accessibility" ]] && { has_a11y=true; break; }
+        done
+        [[ $has_a11y == false ]] && extra_flags+=("--force-renderer-accessibility")
+        if (( ${#extra_flags[@]} > 0 )); then
           cmd=(
             "${cmd[@]:0:$((bin_idx + 1))}"
-            "--user-data-dir=$BG_CHROME_PROFILE"
-            "--no-first-run"
-            "--ozone-platform=wayland"
+            "${extra_flags[@]}"
             "${cmd[@]:$((bin_idx + 1))}"
           )
         fi ;;
@@ -434,6 +479,16 @@ cmd_run() {
   )
   [[ -n ${BG_DISPLAY:-} ]] && env_args+=(--setenv=DISPLAY="$BG_DISPLAY")
   [[ -n ${BG_DBUS_ADDRESS:-} ]] && env_args+=(--setenv=DBUS_SESSION_BUS_ADDRESS="$BG_DBUS_ADDRESS")
+  if [[ -n ${BG_ATSPI_ADDRESS:-} ]]; then
+    env_args+=(
+      --setenv=AT_SPI_BUS_ADDRESS="$BG_ATSPI_ADDRESS"
+      --setenv=ACCESSIBILITY_ENABLED=1
+      --setenv=GTK_A11Y=atspi
+      --setenv=QT_ACCESSIBILITY=1
+      --setenv=QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
+      --setenv=NO_AT_BRIDGE=0
+    )
+  fi
 
   systemd-run --user --quiet --unit="$unit" \
     --property=StandardOutput="file:$log" \
@@ -681,18 +736,88 @@ cmd_move() {
     python3 "$POINTER_HELPER" move "$x" "$y" --width "$w" --height "$h"
 }
 
+bg_run_a11y() {
+  [[ -n $A11Y_HELPER ]] || { echo "oma-use bg: missing oma-use-a11y.py" >&2; exit 1; }
+  [[ -n ${BG_ATSPI_ADDRESS:-} ]] || {
+    echo "oma-use bg: AT-SPI2 bus is not active (restart with 'oma-use bg stop && oma-use bg start')" >&2
+    exit 1
+  }
+  XDG_RUNTIME_DIR="$BG_RT_DIR" \
+  WAYLAND_DISPLAY="$BG_WAYLAND_DISPLAY" \
+  SWAYSOCK="$BG_SWAYSOCK" \
+  DBUS_SESSION_BUS_ADDRESS="${BG_DBUS_ADDRESS:-}" \
+  AT_SPI_BUS_ADDRESS="$BG_ATSPI_ADDRESS" \
+    python3 "$A11Y_HELPER" "$@"
+}
+
+cmd_tree() {
+  load_bg_env
+  local win_q="" all=false json=false limit=120
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -w|--window) win_q="${2:-}"; shift 2 ;;
+      --all)       all=true; shift ;;
+      --limit)     limit="${2:-120}"; shift 2 ;;
+      -j|--json)   json=true; shift ;;
+      -h|--help)
+        echo "Usage: oma-use bg tree [--window QUERY] [--all] [--limit N] [--json]" >&2
+        exit 0 ;;
+      *) echo "Unknown option: $1" >&2; exit 1 ;;
+    esac
+  done
+  local args=(tree --swaysock "$BG_SWAYSOCK" --save-refs "$BG_REFS_FILE" --limit "$limit")
+  [[ -n $win_q ]] && args+=(--window "$win_q")
+  [[ $all == true ]] && args+=(--all)
+  [[ $json == true ]] && args+=(--json)
+  bg_run_a11y "${args[@]}"
+}
+
 cmd_click() {
   load_bg_env
-  local x="" y="" button="left" dbl=false
+  local x="" y="" button="left" dbl=false ref="" name="" role="" win_q="" fresh=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --button) button="${2:-left}"; shift 2 ;;
       --double) dbl=true; shift ;;
-      -h|--help) echo "Usage: oma-use bg click <x> <y> [--button left|right|middle] [--double]" >&2; exit 0 ;;
-      *) [[ -z $x ]] && x="$1" || y="$1"; shift ;;
+      --ref)    ref="${2:-}"; shift 2 ;;
+      --ref=*)  ref="${1#*=}"; shift ;;
+      --name)   name="${2:-}"; shift 2 ;;
+      --name=*) name="${1#*=}"; shift ;;
+      --role)   role="${2:-}"; shift 2 ;;
+      --role=*) role="${1#*=}"; shift ;;
+      -w|--window) win_q="${2:-}"; shift 2 ;;
+      --fresh)  fresh=true; shift ;;
+      -h|--help)
+        echo "Usage: oma-use bg click (<x> <y> | --ref N | --name QUERY [--role ROLE] [--window QUERY]) [--button left|right|middle] [--double]" >&2
+        exit 0 ;;
+      *)
+        if [[ -z $x ]]; then x="$1"; else y="$1"; fi
+        shift ;;
     esac
   done
-  [[ $x =~ ^[0-9]+$ && $y =~ ^[0-9]+$ ]] || { echo "Usage: oma-use bg click <x> <y> [--button left|right|middle] [--double]" >&2; exit 1; }
+
+  if [[ -n $ref || -n $name || -n $role ]]; then
+    local rargs=(resolve --refs-file "$BG_REFS_FILE" --swaysock "$BG_SWAYSOCK")
+    [[ -n $ref ]] && rargs+=(--ref "$ref")
+    [[ -n $name ]] && rargs+=(--name "$name")
+    [[ -n $role ]] && rargs+=(--role "$role")
+    [[ -n $win_q ]] && rargs+=(--window "$win_q")
+    [[ $fresh == true ]] && rargs+=(--fresh)
+    local resolved
+    resolved=$(bg_run_a11y "${rargs[@]}")
+    x=$(jq -r '.cx' <<<"$resolved")
+    y=$(jq -r '.cy' <<<"$resolved")
+    local r_ref r_role r_name
+    r_ref=$(jq -r '.ref' <<<"$resolved")
+    r_role=$(jq -r '.role' <<<"$resolved")
+    r_name=$(jq -r '.name' <<<"$resolved")
+    printf 'clicked [%s] %s "%s" at (%s, %s)\n' "$r_ref" "$r_role" "$r_name" "$x" "$y"
+  fi
+
+  [[ $x =~ ^[0-9]+$ && $y =~ ^[0-9]+$ ]] || {
+    echo "Usage: oma-use bg click (<x> <y> | --ref N | --name QUERY) [--button left|right|middle] [--double]" >&2
+    exit 1
+  }
   local w h
   read -r w h < <(bg_dims)
   local args=(click "$x" "$y" --width "$w" --height "$h" --button "$button")
@@ -739,9 +864,47 @@ cmd_drag() {
 
 cmd_type() {
   load_bg_env
-  (( $# > 0 )) || { echo "Usage: oma-use bg type <text>" >&2; exit 1; }
+  local ref="" name="" role="" win_q="" clear_field=false press_enter=false
+  local text_parts=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --ref)    ref="${2:-}"; shift 2 ;;
+      --ref=*)  ref="${1#*=}"; shift ;;
+      --name)   name="${2:-}"; shift 2 ;;
+      --name=*) name="${1#*=}"; shift ;;
+      --role)   role="${2:-}"; shift 2 ;;
+      --role=*) role="${1#*=}"; shift ;;
+      -w|--window) win_q="${2:-}"; shift 2 ;;
+      --clear)  clear_field=true; shift ;;
+      --enter)  press_enter=true; shift ;;
+      -h|--help)
+        echo "Usage: oma-use bg type [--ref N | --name QUERY [--role ROLE]] [--clear] [--enter] [--] <text>" >&2
+        exit 0 ;;
+      --)       shift; text_parts+=("$@"); break ;;
+      *)        text_parts+=("$1"); shift ;;
+    esac
+  done
+  (( ${#text_parts[@]} > 0 )) || { echo "Usage: oma-use bg type [--ref N | --name QUERY] [--clear] [--enter] <text>" >&2; exit 1; }
   command -v wtype >/dev/null 2>&1 || { echo "oma-use bg type: wtype is required" >&2; exit 1; }
-  XDG_RUNTIME_DIR="$BG_RT_DIR" WAYLAND_DISPLAY="$BG_WAYLAND_DISPLAY" wtype -s 40 -d 4 -- "$*"
+
+  if [[ -n $ref || -n $name || -n $role ]]; then
+    local cargs=()
+    [[ -n $ref ]] && cargs+=(--ref "$ref")
+    [[ -n $name ]] && cargs+=(--name "$name")
+    [[ -n $role ]] && cargs+=(--role "$role")
+    [[ -n $win_q ]] && cargs+=(--window "$win_q")
+    cmd_click "${cargs[@]}" >/dev/null
+    sleep 0.08
+  fi
+  if [[ $clear_field == true ]]; then
+    cmd_key "ctrl+a" "BackSpace"
+    sleep 0.04
+  fi
+  XDG_RUNTIME_DIR="$BG_RT_DIR" WAYLAND_DISPLAY="$BG_WAYLAND_DISPLAY" wtype -s 40 -d 4 -- "${text_parts[*]}"
+  if [[ $press_enter == true ]]; then
+    sleep 0.04
+    cmd_key "Return"
+  fi
 }
 
 cmd_key() {
@@ -788,14 +951,24 @@ cmd_clip() {
 
 cmd_shot() {
   load_bg_env
-  local win_q="" out="" scale="" json=false
+  local win_q="" out="" scale="" json=false som=false grid=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -w|--window) win_q="${2:-}"; shift 2 ;;
       -s|--scale)  scale="${2:-}"; shift 2 ;;
       -o|--out)    out="${2:-}"; shift 2 ;;
+      --som)       som=true; shift ;;
+      --grid)
+        if [[ ${2:-} =~ ^[0-9]+$ ]]; then
+          grid="$2"; shift 2
+        else
+          grid=200; shift
+        fi ;;
+      --grid=*)    grid="${1#*=}"; shift ;;
       -j|--json)   json=true; shift ;;
-      -h|--help)   echo "Usage: oma-use bg shot [--window QUERY] [--scale W] [--out FILE] [--json]" >&2; exit 0 ;;
+      -h|--help)
+        echo "Usage: oma-use bg shot [--window QUERY] [--scale W] [--som] [--grid [STEP]] [--out FILE] [--json]" >&2
+        exit 0 ;;
       *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
   done
@@ -811,6 +984,21 @@ cmd_shot() {
     XDG_RUNTIME_DIR="$BG_RT_DIR" WAYLAND_DISPLAY="$BG_WAYLAND_DISPLAY" grim -o HEADLESS-1 "$out"
   fi
 
+  local som_refs="[]"
+  if [[ $som == true ]]; then
+    local targs=(tree --swaysock "$BG_SWAYSOCK" --save-refs "$BG_REFS_FILE" --json)
+    [[ -n $win_q ]] && targs+=(--window "$win_q")
+    som_refs=$(bg_run_a11y "${targs[@]}")
+  fi
+
+  if [[ $som == true || $grid -gt 0 ]]; then
+    [[ -n $A11Y_HELPER ]] || { echo "oma-use bg shot: missing oma-use-a11y.py for --som/--grid" >&2; exit 1; }
+    local aargs=(annotate --in "$out" --out "$out")
+    (( grid > 0 )) && aargs+=(--grid "$grid")
+    [[ $som == true ]] && aargs+=(--refs-file "$BG_REFS_FILE")
+    python3 "$A11Y_HELPER" "${aargs[@]}"
+  fi
+
   if [[ -n $scale && $scale =~ ^[0-9]+$ ]]; then
     if command -v magick >/dev/null 2>&1; then
       magick "$out" -resize "${scale}x>" "$out"
@@ -823,9 +1011,17 @@ cmd_shot() {
   if [[ $json == true ]]; then
     local bytes
     bytes=$(stat -c%s "$out" 2>/dev/null || echo 0)
-    jq -n --arg path "$out" --argjson bytes "$bytes" '{path: $path, bytes: $bytes}'
+    if [[ $som == true ]]; then
+      jq -n --arg path "$out" --argjson bytes "$bytes" --argjson refs "$som_refs" \
+        '{path: $path, bytes: $bytes, refs: $refs}'
+    else
+      jq -n --arg path "$out" --argjson bytes "$bytes" '{path: $path, bytes: $bytes}'
+    fi
   else
     printf '%s\n' "$out"
+    if [[ $som == true ]]; then
+      jq -r '.[] | "[\(.ref)] \(.role)  \"\(.name)\"  (\(.cx),\(.cy))"' <<<"$som_refs"
+    fi
   fi
 }
 
@@ -943,6 +1139,7 @@ case "$sub" in
       cmd_single_op move "$@"
     fi ;;
   pmove|cursor-move) cmd_move "$@" ;;
+  tree|a11y)         cmd_tree "$@" ;;
   click)             cmd_click "$@" ;;
   scroll)            cmd_scroll "$@" ;;
   drag)              cmd_drag "$@" ;;

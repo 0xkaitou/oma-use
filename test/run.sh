@@ -247,6 +247,7 @@ HOME="$FAKE_HOME" "$REPO_DIR/install.sh" >/dev/null
 [[ -x "$FAKE_HOME/.local/bin/omarchy-hyprland-window-batch" ]] || { echo "FAIL: window-batch not installed" >&2; exit 1; }
 [[ -r "$FAKE_HOME/.local/lib/oma-use/oma-use-hypr.sh" ]] || { echo "FAIL: lib not installed" >&2; exit 1; }
 [[ -x "$FAKE_HOME/.local/lib/oma-use/oma-use-bg-pointer.py" ]] || { echo "FAIL: bg pointer helper not installed" >&2; exit 1; }
+[[ -x "$FAKE_HOME/.local/lib/oma-use/oma-use-a11y.py" ]] || { echo "FAIL: a11y helper not installed" >&2; exit 1; }
 [[ -r "$FAKE_HOME/.agents/skills/oma-use/SKILL.md" ]] || { echo "FAIL: skill not installed" >&2; exit 1; }
 [[ -L "$FAKE_HOME/.claude/skills/oma-use" ]] || { echo "FAIL: claude skill link missing" >&2; exit 1; }
 [[ -L "$FAKE_HOME/.codex/skills/oma-use" ]] || { echo "FAIL: codex skill link missing" >&2; exit 1; }
@@ -257,5 +258,24 @@ HOME="$FAKE_HOME" "$REPO_DIR/uninstall.sh" >/dev/null
 [[ ! -e "$FAKE_HOME/.local/bin/oma-use" ]] || { echo "FAIL: oma-use not removed" >&2; exit 1; }
 [[ ! -e "$FAKE_HOME/.claude/skills/oma-use" ]] || { echo "FAIL: claude skill link not removed" >&2; exit 1; }
 (( ++PASS ))
+
+echo "=== 6. Test v0.2 a11y ref resolution & annotation helpers ==="
+python3 -m py_compile "$REPO_DIR/lib/oma-use-a11y.py"
+REFS_SAMPLE="$TMP/refs.json"
+cat >"$REFS_SAMPLE" <<'JSON'
+[
+  {"ref": 1, "role": "link", "raw_role": "link", "name": "Manual", "cx": 200, "cy": 40, "box": [160, 24, 80, 32], "app": "Chromium"},
+  {"ref": 2, "role": "button", "raw_role": "push button", "name": "Get Omarchy", "cx": 640, "cy": 500, "box": [540, 480, 200, 40], "app": "Chromium"}
+]
+JSON
+res_ref=$(python3 "$REPO_DIR/lib/oma-use-a11y.py" resolve --refs-file "$REFS_SAMPLE" --ref 2)
+assert_eq "a11y.resolve.ref" "$(jq -r '.name' <<<"$res_ref")" "Get Omarchy"
+assert_eq "a11y.resolve.cx" "$(jq -r '.cx' <<<"$res_ref")" "640"
+if python3 -c "import PIL" 2>/dev/null; then
+  python3 -c "from PIL import Image; Image.new('RGB', (800, 600), (15, 20, 30)).save('$TMP/base.png')"
+  python3 "$REPO_DIR/lib/oma-use-a11y.py" annotate --in "$TMP/base.png" --out "$TMP/ann.png" --grid 200 --refs-file "$REFS_SAMPLE"
+  [[ -s "$TMP/ann.png" ]] || { echo "FAIL: annotated png missing" >&2; exit 1; }
+  (( ++PASS ))
+fi
 
 echo "ALL TESTS PASSED ($PASS assertions)"
