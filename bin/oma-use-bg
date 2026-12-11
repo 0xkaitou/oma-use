@@ -37,15 +37,18 @@ for candidate in \
   fi
 done
 
-# Optional leading --session <name> (or OMA_USE_BG_SESSION) for parallel background agents
+# Optional --session <name> / -S <name> (anywhere before `--`) or OMA_USE_BG_SESSION
 BG_SESSION="${OMA_USE_BG_SESSION:-default}"
+_bg_args=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --)             _bg_args+=("$@"); break ;;
     -S|--session)   BG_SESSION="${2:-default}"; shift 2 ;;
     --session=*)    BG_SESSION="${1#*=}"; shift ;;
-    *)              break ;;
+    *)              _bg_args+=("$1"); shift ;;
   esac
 done
+set -- "${_bg_args[@]}"
 [[ $BG_SESSION =~ ^[a-zA-Z0-9._-]+$ ]] || { echo "oma-use bg: invalid session name '$BG_SESSION' (use [a-zA-Z0-9._-])" >&2; exit 1; }
 
 BG_BASE_STATE_DIR="${OMA_USE_BG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/oma-use/bg}"
@@ -1059,11 +1062,11 @@ cmd_shot() {
 }
 
 cmd_record() {
-  load_bg_env
   local sub="${1:-}"
   shift || true
   case "$sub" in
     start)
+      load_bg_env
       local out="" json=false
       while [[ $# -gt 0 ]]; do
         case "$1" in
