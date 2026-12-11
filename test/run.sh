@@ -241,7 +241,7 @@ assert_contains "legacy.cursor" "$leg_log" "dispatch movecursor 100 200"
 echo "=== 5. Test install.sh & uninstall.sh in isolated HOME ==="
 FAKE_HOME="$TMP/home"
 mkdir -p "$FAKE_HOME/.claude/skills" "$FAKE_HOME/.codex/skills"
-HOME="$FAKE_HOME" "$REPO_DIR/install.sh" >/dev/null
+HOME="$FAKE_HOME" XDG_CONFIG_HOME="$FAKE_HOME/.config" XDG_STATE_HOME="$FAKE_HOME/.local/state" "$REPO_DIR/install.sh" >/dev/null
 [[ -x "$FAKE_HOME/.local/bin/oma-use" ]] || { echo "FAIL: oma-use not installed" >&2; exit 1; }
 [[ -x "$FAKE_HOME/.local/bin/oma-use-bg" ]] || { echo "FAIL: oma-use-bg not installed" >&2; exit 1; }
 [[ -x "$FAKE_HOME/.local/bin/omarchy-hyprland-window-batch" ]] || { echo "FAIL: window-batch not installed" >&2; exit 1; }
@@ -257,7 +257,7 @@ HOME="$FAKE_HOME" "$REPO_DIR/install.sh" >/dev/null
 HOME="$FAKE_HOME" "$FAKE_HOME/.local/bin/oma-use" version | grep -q '^oma-use '
 (( ++PASS ))
 
-HOME="$FAKE_HOME" "$REPO_DIR/uninstall.sh" >/dev/null
+HOME="$FAKE_HOME" XDG_CONFIG_HOME="$FAKE_HOME/.config" XDG_STATE_HOME="$FAKE_HOME/.local/state" "$REPO_DIR/uninstall.sh" >/dev/null
 [[ ! -e "$FAKE_HOME/.local/bin/oma-use" ]] || { echo "FAIL: oma-use not removed" >&2; exit 1; }
 [[ ! -e "$FAKE_HOME/.claude/skills/oma-use" ]] || { echo "FAIL: claude skill link not removed" >&2; exit 1; }
 [[ ! -e "$FAKE_HOME/.config/omarchy/plugins/0xkaitou.oma-use" ]] || { echo "FAIL: bar plugin not removed" >&2; exit 1; }
