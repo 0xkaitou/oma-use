@@ -80,6 +80,7 @@ oma-use doctor [--json]
 ```
 
 ## Rules
+- **Never pop any visual preview, image viewer, or QA window over the user's live desktop** — including `omarchy agent look plugin/app/theme` (which flashes a floating window on live Hyprland even with `no_initial_focus`), `imv`, `mpv`, `omaview`, or browser previews. Do all visual inspection, app/UI review, and screenshot QA inside `oma-use bg` (or by reading PNG files directly without opening a window on the user's workspace).
 - Never run `ydotool` or send clicks/typing to the user's live desktop unless explicitly asked — use `oma-use bg` for background GUI work.
 - Never run raw `omarchy screenrecord` across multiple tool calls — use `oma-use record start` / `stop` (or `oma-use bg record`).
 - Never read the user's live clipboard (`oma-use clip get`) unless explicitly asked.

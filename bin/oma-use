@@ -529,7 +529,7 @@ EOF
         fi
         local wf_args=(-o "$target_mon" -f "$rec_out")
         [[ $audio == true ]] && wf_args+=(--audio)
-        systemd-run --user --quiet --unit="$OMA_REC_UNIT" \
+        systemd-run --user --quiet --collect --unit="$OMA_REC_UNIT" \
           --property=KillSignal=SIGINT \
           --property=TimeoutStopSec=10 \
           -- wf-recorder "${wf_args[@]}"
@@ -545,7 +545,7 @@ EOF
         local oma_args=(capture screenrecording --fullscreen)
         [[ $audio == true ]] && oma_args+=(--with-desktop-audio)
         [[ $mic == true ]] && oma_args+=(--with-microphone-audio)
-        systemd-run --user --quiet --unit="$OMA_REC_UNIT" \
+        systemd-run --user --quiet --collect --unit="$OMA_REC_UNIT" \
           --property=RemainAfterExit=yes \
           -- omarchy "${oma_args[@]}"
         local i

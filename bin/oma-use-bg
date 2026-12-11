@@ -193,6 +193,22 @@ bg_dims() {
   echo "${d:-1920 1080}"
 }
 
+bg_stop_session_units() {
+  local sess_tag="bg"
+  [[ $BG_SESSION != "default" ]] && sess_tag="bg-${BG_SESSION}"
+  local u
+  for u in "$BG_PEEK_UNIT" "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT"; do
+    systemctl --user stop "$u" 2>/dev/null || true
+    systemctl --user reset-failed "$u" 2>/dev/null || true
+  done
+  local app_units
+  app_units=$(systemctl --user list-units --plain --no-legend --all "oma-use-${sess_tag}-app-*.service" 2>/dev/null | awk '{print $1}' || true)
+  for u in $app_units; do
+    systemctl --user stop "$u" 2>/dev/null || true
+    systemctl --user reset-failed "$u" 2>/dev/null || true
+  done
+}
+
 cmd_start() {
   local size="1920x1080" json=false
   while [[ $# -gt 0 ]]; do
@@ -222,8 +238,7 @@ cmd_start() {
     return 0
   fi
 
-  systemctl --user stop "$BG_PEEK_UNIT" "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
-  systemctl --user reset-failed "$BG_PEEK_UNIT" "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
+  bg_stop_session_units
 
   mkdir -p "$BG_STATE_DIR/logs" "$BG_RT_DIR" "$BG_CHROME_PROFILE"
   chmod 700 "$BG_RT_DIR"
@@ -286,7 +301,7 @@ BOOT
     systemctl --user stop "$BG_UNIT" 2>/dev/null || true
     systemctl --user reset-failed "$BG_UNIT" 2>/dev/null || true
     rm -f "$BG_RT_DIR"/wayland-* "$BG_RT_DIR"/sway-ipc.*.sock "$BG_STATE_DIR/dbus.env"
-    systemd-run --user --quiet --unit="$BG_UNIT" \
+    systemd-run --user --quiet --collect --unit="$BG_UNIT" \
       --property=StandardOutput="file:$BG_STATE_DIR/sway.log" \
       --property=StandardError="file:$BG_STATE_DIR/sway.log" \
       --setenv=WLR_BACKENDS=headless \
@@ -347,7 +362,7 @@ BG_RENDERER=$(printf '%q' "$renderer")
 EOF
 
   # Keep one virtual pointer bound on the hidden display's own seat
-  systemd-run --user --quiet --unit="$BG_POINTER_UNIT" \
+  systemd-run --user --quiet --collect --unit="$BG_POINTER_UNIT" \
     --setenv=XDG_RUNTIME_DIR="$BG_RT_DIR" \
     --setenv=WAYLAND_DISPLAY="$wdisp" \
     -- python3 "$POINTER_HELPER" keepalive
@@ -357,8 +372,7 @@ EOF
 }
 
 cmd_stop() {
-  systemctl --user stop "$BG_PEEK_UNIT" "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
-  systemctl --user reset-failed "$BG_PEEK_UNIT" "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
+  bg_stop_session_units
   rm -f "$BG_ENV_FILE" "$BG_REC_STATE" "$BG_REFS_FILE" "$BG_RT_DIR"/wayland-* "$BG_RT_DIR"/sway-ipc.*.sock "$BG_RT_DIR"/at-spi.sock 2>/dev/null || true
   if command -v fusermount3 >/dev/null 2>&1; then
     fusermount3 -uz "$BG_RT_DIR/doc" 2>/dev/null || true
@@ -567,7 +581,7 @@ cmd_run() {
     )
   fi
 
-  systemd-run --user --quiet --unit="$unit" \
+  systemd-run --user --quiet --collect --unit="$unit" \
     --property=StandardOutput="file:$log" \
     --property=StandardError="file:$log" \
     "${env_args[@]}" \
@@ -1138,7 +1152,7 @@ cmd_record() {
       mkdir -p "$(dirname -- "$out")"
       systemctl --user stop "$BG_REC_UNIT" 2>/dev/null || true
       systemctl --user reset-failed "$BG_REC_UNIT" 2>/dev/null || true
-      systemd-run --user --quiet --unit="$BG_REC_UNIT" \
+      systemd-run --user --quiet --collect --unit="$BG_REC_UNIT" \
         --property=KillSignal=SIGINT \
         --property=TimeoutStopSec=10 \
         --setenv=XDG_RUNTIME_DIR="$BG_RT_DIR" \
@@ -1422,7 +1436,7 @@ XDG_RUNTIME_DIR=$(printf '%q' "$BG_RT_DIR") WAYLAND_DISPLAY=$(printf '%q' "$BG_W
 PEEK
       fi
       chmod +x "$peek_script"
-      systemd-run --user --quiet --unit="$BG_PEEK_UNIT" -- "$peek_script"
+      systemd-run --user --quiet --collect --unit="$BG_PEEK_UNIT" -- "$peek_script"
       echo "peeking  session:${BG_SESSION}  viewer:${viewer}  size:${size}" ;;
     stop)
       systemctl --user stop "$BG_PEEK_UNIT" 2>/dev/null || true
