@@ -503,6 +503,12 @@ cmd_clean() {
   for cid in $ids; do
     SWAYSOCK="$BG_SWAYSOCK" swaymsg "[con_id=$cid] kill" >/dev/null 2>&1 || true
   done
+  local i count
+  for i in $(seq 1 40); do
+    count=$(bg_windows_json | jq 'length')
+    [[ $count == "0" ]] && break
+    sleep 0.05
+  done
   echo "cleaned"
 }
 
