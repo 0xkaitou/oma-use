@@ -224,7 +224,7 @@ BarWidget {
     visible: root.bgActive
     keepSpace: false
     active: root.bgActive
-    activeColor: Commons.Color.accent
+    useActiveColor: false
     text: root.bgActive
       ? (root.windowCount > 0 ? "󱄄 " + Commons.I18n.formatNumber(root.windowCount) : "󱄄")
       : ""
