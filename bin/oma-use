@@ -814,9 +814,9 @@ cmd_clip() {
       command -v wl-copy >/dev/null 2>&1 || { echo "oma-use clip: wl-copy is required" >&2; exit 1; }
       shift
       if [[ $# -gt 0 ]]; then
-        printf '%s' "$*" | wl-copy
+        printf '%s' "$*" | wl-copy >/dev/null 2>&1
       else
-        wl-copy
+        wl-copy >/dev/null 2>&1
       fi ;;
     -h|--help)
       echo "Usage: oma-use clip <get | set [text]>" >&2; exit 0 ;;

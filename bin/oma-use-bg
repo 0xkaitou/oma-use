@@ -704,9 +704,9 @@ cmd_clip() {
     set)
       shift
       if [[ $# -gt 0 ]]; then
-        printf '%s' "$*" | XDG_RUNTIME_DIR="$BG_RT_DIR" WAYLAND_DISPLAY="$BG_WAYLAND_DISPLAY" wl-copy
+        printf '%s' "$*" | XDG_RUNTIME_DIR="$BG_RT_DIR" WAYLAND_DISPLAY="$BG_WAYLAND_DISPLAY" wl-copy >/dev/null 2>&1
       else
-        XDG_RUNTIME_DIR="$BG_RT_DIR" WAYLAND_DISPLAY="$BG_WAYLAND_DISPLAY" wl-copy
+        XDG_RUNTIME_DIR="$BG_RT_DIR" WAYLAND_DISPLAY="$BG_WAYLAND_DISPLAY" wl-copy >/dev/null 2>&1
       fi ;;
     *) echo "Usage: oma-use bg clip <get | set [text]>" >&2; exit 1 ;;
   esac
