@@ -142,6 +142,7 @@ if [[ $show_proc == true ]]; then
   fi
 fi
 
+# shellcheck disable=SC2016
 jq_filter='
   map(
     select($ws == "" or (.workspace.id | tostring) == $ws or .workspace.name == $ws)

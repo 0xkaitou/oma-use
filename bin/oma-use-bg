@@ -131,7 +131,7 @@ cmd_start() {
     # shellcheck disable=SC1090
     source "$BG_ENV_FILE"
     SWAYSOCK="$BG_SWAYSOCK" swaymsg "output HEADLESS-1 resolution ${width}x${height}@60Hz" >/dev/null 2>&1 || true
-    cmd_status $([[ $json == true ]] && echo "--json")
+    if [[ $json == true ]]; then cmd_status --json; else cmd_status; fi
     return 0
   fi
 
@@ -186,10 +186,16 @@ BOOT
       --setenv=WLR_RENDERER="$try_ren" \
       -- "$boot_script" "$BG_RT_DIR" "$cfg" "$BG_STATE_DIR"
 
-    local i wdisp="" ssock=""
+    local i wdisp="" ssock="" f
     for (( i=0; i<40; i++ )); do
-      wdisp=$(ls "$BG_RT_DIR"/wayland-* 2>/dev/null | grep -v '\.lock$' | head -n 1 | xargs -r basename || true)
-      ssock=$(ls "$BG_RT_DIR"/sway-ipc.*.sock 2>/dev/null | head -n 1 || true)
+      wdisp=""
+      for f in "$BG_RT_DIR"/wayland-*; do
+        [[ -e $f && $f != *.lock ]] && { wdisp=$(basename -- "$f"); break; }
+      done
+      ssock=""
+      for f in "$BG_RT_DIR"/sway-ipc.*.sock; do
+        [[ -e $f ]] && { ssock="$f"; break; }
+      done
       if [[ -n $wdisp && -n $ssock ]] && SWAYSOCK="$ssock" swaymsg -t get_outputs >/dev/null 2>&1; then
         start_ok=true
         break
@@ -205,9 +211,13 @@ BOOT
     exit 1
   fi
 
-  local wdisp ssock xdisp="" dbus_addr=""
-  wdisp=$(ls "$BG_RT_DIR"/wayland-* 2>/dev/null | grep -v '\.lock$' | head -n 1 | xargs -r basename)
-  ssock=$(ls "$BG_RT_DIR"/sway-ipc.*.sock 2>/dev/null | head -n 1)
+  local wdisp="" ssock="" xdisp="" dbus_addr="" f
+  for f in "$BG_RT_DIR"/wayland-*; do
+    [[ -e $f && $f != *.lock ]] && { wdisp=$(basename -- "$f"); break; }
+  done
+  for f in "$BG_RT_DIR"/sway-ipc.*.sock; do
+    [[ -e $f ]] && { ssock="$f"; break; }
+  done
   [[ -r "$BG_STATE_DIR/dbus.env" ]] && { # shellcheck disable=SC1091
     source "$BG_STATE_DIR/dbus.env"; dbus_addr="${BG_DBUS:-}"; }
 
@@ -233,7 +243,7 @@ EOF
     --setenv=WAYLAND_DISPLAY="$wdisp" \
     -- python3 "$POINTER_HELPER" keepalive
 
-  cmd_status $([[ $json == true ]] && echo "--json")
+  if [[ $json == true ]]; then cmd_status --json; else cmd_status; fi
 }
 
 cmd_stop() {
@@ -407,10 +417,12 @@ cmd_run() {
     esac
   fi
 
-  local log="$BG_STATE_DIR/logs/$(date +%Y%m%d-%H%M%S)-${base}.log"
+  local ts log unit
+  ts=$(date +%Y%m%d-%H%M%S)
+  log="$BG_STATE_DIR/logs/${ts}-${base}.log"
   mkdir -p "$BG_STATE_DIR/logs"
 
-  local unit="oma-use-bg-app-$(date +%s%N | tail -c 8).service"
+  unit="oma-use-bg-app-$(date +%s%N | tail -c 8).service"
   local env_args=(
     --setenv=XDG_RUNTIME_DIR="$BG_RT_DIR"
     --setenv=WAYLAND_DISPLAY="$BG_WAYLAND_DISPLAY"

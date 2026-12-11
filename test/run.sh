@@ -179,9 +179,9 @@ oma-use batch "split 0x1111" "split 0x2222" "swap r 0x2222" "resize 120 0 0x1111
 
 # Error guard: bad address in batch must emit zero dispatches
 before=$(wc -l <"$MOCK_LOG")
-! oma-use batch "split 0x1111" "move l 0x9999" 2>/dev/null
-! oma-use window split 0x9999 2>/dev/null
-! oma-use window resize bad 10 2>/dev/null
+if oma-use batch "split 0x1111" "move l 0x9999" 2>/dev/null; then echo "FAIL: bad batch succeeded" >&2; exit 1; fi
+if oma-use window split 0x9999 2>/dev/null; then echo "FAIL: bad split succeeded" >&2; exit 1; fi
+if oma-use window resize bad 10 2>/dev/null; then echo "FAIL: bad resize succeeded" >&2; exit 1; fi
 after=$(wc -l <"$MOCK_LOG")
 assert_eq "error-guard-no-dispatch" "$after" "$before"
 

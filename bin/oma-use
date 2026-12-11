@@ -27,7 +27,7 @@ for candidate in \
   fi
 done
 [[ -n $OMA_USE_LIB ]] || { echo "oma-use: missing oma-use-hypr.sh library" >&2; exit 1; }
-# shellcheck source=../lib/oma-use-hypr.sh
+# shellcheck source=lib/oma-use-hypr.sh
 source "$OMA_USE_LIB"
 
 helper_bin() {
@@ -694,7 +694,13 @@ Send a key or shortcut chord (e.g. ctrl+r, ctrl+shift+p, alt+t, Return, Escape).
 Uses Hyprland send_key_state down/up (no stuck keys, works on a targeted window without stealing focus).
 EOF
         exit 0 ;;
-      *) [[ -z $combo ]] && combo="$1" || { echo "Unexpected arg: $1" >&2; exit 1; }; shift ;;
+      *)
+        if [[ -z $combo ]]; then
+          combo="$1"
+        else
+          echo "Unexpected arg: $1" >&2; exit 1
+        fi
+        shift ;;
     esac
   done
   [[ -n $combo ]] || { echo "Usage: oma-use key <combo> [--window ADDR]" >&2; exit 1; }
