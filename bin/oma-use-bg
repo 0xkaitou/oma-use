@@ -475,11 +475,19 @@ bg_is_live_browser_profile() {
     "$HOME/.config/google-chrome" \
     "$HOME/.config/vivaldi" \
     "$HOME/.config/microsoft-edge" \
+    "$HOME/.config/helium" \
+    "$HOME/.config/opera" \
     "$cfg_root/BraveSoftware" \
     "$cfg_root/chromium" \
     "$cfg_root/google-chrome" \
     "$cfg_root/vivaldi" \
-    "$cfg_root/microsoft-edge"; do
+    "$cfg_root/microsoft-edge" \
+    "$cfg_root/helium" \
+    "$cfg_root/opera" \
+    "$HOME/.mozilla/firefox" \
+    "$cfg_root/mozilla/firefox" \
+    "$HOME/.librewolf" \
+    "$HOME/.zen"; do
     local rr
     rr=$(realpath -m -- "$r" 2>/dev/null || printf '%s' "$r")
     if [[ $resolved == "$rr" || $resolved == "$rr/"* ]]; then
@@ -499,13 +507,45 @@ set -euo pipefail
 cmd=$(basename -- "$0")
 self_dir=$(realpath -- "$(dirname -- "$0")")
 clean_path=""
+found_self=false
 IFS=':' read -r -a parts <<<"${PATH:-}"
 for p in "${parts[@]}"; do
   [[ -n $p ]] || continue
   rp=$(realpath -- "$p" 2>/dev/null || printf '%s' "$p")
-  [[ $rp == "$self_dir" ]] && continue
+  if [[ $rp == "$self_dir" ]]; then
+    found_self=true
+    clean_path=""
+    continue
+  fi
   clean_path="${clean_path:+$clean_path:}$p"
 done
+if [[ $found_self == false ]]; then
+  clean_path=""
+  for p in "${parts[@]}"; do
+    [[ -n $p ]] || continue
+    rp=$(realpath -- "$p" 2>/dev/null || printf '%s' "$p")
+    [[ $rp == "$self_dir" ]] && continue
+    clean_path="${clean_path:+$clean_path:}$p"
+  done
+fi
+
+# Never hand off URLs to the host browser's SingletonSocket from inside oma-use bg
+if [[ $cmd == "omarchy-cmd-browser-handoff" ]]; then
+  exit 1
+fi
+
+# Inside oma-use bg, route omarchy-launch-browser directly into the isolated bg browser
+# instead of letting systemd-run/uwsm-app escape onto the live desktop
+if [[ $cmd == "omarchy-launch-browser" ]]; then
+  for cand in chromium chromium-browser brave brave-browser google-chrome google-chrome-stable firefox; do
+    if PATH="$clean_path" command -v "$cand" >/dev/null 2>&1; then
+      exec "$self_dir/$cand" "$@"
+    fi
+  done
+  echo "omarchy-launch-browser: no browser found for isolated bg display" >&2
+  exit 127
+fi
+
 real=$(PATH="$clean_path" command -v "$cmd" || true)
 [[ -n $real ]] || { echo "$cmd: command not found" >&2; exit 127; }
 
@@ -517,9 +557,10 @@ is_live_prof() {
   res=$(realpath -m -- "$exp" 2>/dev/null || printf '%s' "$exp")
   local cfg="${XDG_CONFIG_HOME:-$HOME/.config}" r rr
   for r in "$HOME/.config/BraveSoftware" "$HOME/.config/chromium" "$HOME/.config/google-chrome" \
-           "$HOME/.config/vivaldi" "$HOME/.config/microsoft-edge" \
+           "$HOME/.config/vivaldi" "$HOME/.config/microsoft-edge" "$HOME/.config/helium" "$HOME/.config/opera" \
            "$cfg/BraveSoftware" "$cfg/chromium" "$cfg/google-chrome" "$cfg/vivaldi" "$cfg/microsoft-edge" \
-           "$HOME/.mozilla/firefox"; do
+           "$cfg/helium" "$cfg/opera" \
+           "$HOME/.mozilla/firefox" "$cfg/mozilla/firefox" "$HOME/.librewolf" "$HOME/.zen"; do
     rr=$(realpath -m -- "$r" 2>/dev/null || printf '%s' "$r")
     [[ $res == "$rr" || $res == "$rr/"* ]] && return 0
   done
@@ -527,11 +568,12 @@ is_live_prof() {
 }
 
 case "$cmd" in
-  chromium|chromium-browser|google-chrome|google-chrome-stable|brave|brave-browser|vivaldi|microsoft-edge)
+  chromium|chromium-browser|google-chrome|google-chrome-stable|brave|brave-browser|brave-origin|vivaldi|microsoft-edge|microsoft-edge-stable|helium)
     prof="${OMA_USE_BG_CHROME_PROFILE:-${OMA_USE_BG_STATE_DIR:-/tmp}/chromium-profile}"
     out=()
     has_udd=false
     has_ozone=false
+    has_a11y=false
     while (( $# > 0 )); do
       case "$1" in
         --user-data-dir=*)
@@ -544,6 +586,8 @@ case "$cmd" in
           has_udd=true; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --ozone-platform|--ozone-platform=*)
           has_ozone=true; out+=("$1"); shift ;;
+        --force-renderer-accessibility)
+          has_a11y=true; out+=("$1"); shift ;;
         *)
           out+=("$1"); shift ;;
       esac
@@ -551,18 +595,38 @@ case "$cmd" in
     extra=()
     [[ $has_udd == false ]] && extra+=("--user-data-dir=$prof" "--no-first-run" "--no-default-browser-check")
     [[ $has_ozone == false ]] && extra+=("--ozone-platform=wayland")
+    [[ $has_a11y == false ]] && extra+=("--force-renderer-accessibility")
     exec "$real" "${extra[@]}" "${out[@]}" ;;
   firefox|firefox-esr|librewolf|zen-browser)
     prof="${OMA_USE_BG_STATE_DIR:-/tmp}/firefox-profile"
+    mkdir -p "$prof"
+    out=()
     has_p=false
-    for a in "$@"; do
-      case "$a" in --profile|--profile=*|-profile|-P) has_p=true; break ;; esac
+    has_nr=false
+    while (( $# > 0 )); do
+      case "$1" in
+        --profile=*|-profile=*)
+          val="${1#*=}"
+          if is_live_prof "$val"; then out+=("--profile" "$prof"); else out+=("--profile" "$val"); fi
+          has_p=true; shift ;;
+        --profile|-profile)
+          val="${2:-}"
+          if is_live_prof "$val"; then out+=("--profile" "$prof"); else out+=("--profile" "$val"); fi
+          has_p=true; shift $(( $# >= 2 ? 2 : 1 )) ;;
+        -P)
+          # Named profiles resolve into the user's live profiles.ini — isolate to bg profile
+          out+=("--profile" "$prof")
+          has_p=true; shift $(( $# >= 2 ? 2 : 1 )) ;;
+        --no-remote|-no-remote)
+          has_nr=true; out+=("$1"); shift ;;
+        *)
+          out+=("$1"); shift ;;
+      esac
     done
-    if [[ $has_p == false ]]; then
-      mkdir -p "$prof"
-      exec "$real" --no-remote --profile "$prof" "$@"
-    fi
-    exec "$real" "$@" ;;
+    extra=()
+    [[ $has_nr == false ]] && extra+=("--no-remote")
+    [[ $has_p == false ]] && extra+=("--profile" "$prof")
+    exec "$real" "${extra[@]}" "${out[@]}" ;;
   *)
     exec "$real" "$@" ;;
 esac
@@ -570,7 +634,7 @@ EOF
   chmod 0755 "$wrap.tmp"
   mv -f "$wrap.tmp" "$wrap"
   local b
-  for b in chromium chromium-browser google-chrome google-chrome-stable brave brave-browser vivaldi microsoft-edge firefox firefox-esr librewolf zen-browser; do
+  for b in chromium chromium-browser google-chrome google-chrome-stable brave brave-browser brave-origin vivaldi microsoft-edge microsoft-edge-stable helium firefox firefox-esr librewolf zen-browser omarchy-cmd-browser-handoff omarchy-launch-browser; do
     ln -sf "_bg-browser-wrap" "$shim_dir/$b"
   done
 }
@@ -631,8 +695,8 @@ cmd_run() {
     # passes a live ~/.config/... profile path explicitly)
     local has_safe_profile=false arg
     case "$base" in
-      chromium|chromium-browser|google-chrome|google-chrome-stable|brave|brave-browser|vivaldi|microsoft-edge)
-        local cleaned=() i=$((bin_idx + 1))
+      chromium|chromium-browser|google-chrome|google-chrome-stable|brave|brave-browser|brave-origin|vivaldi|microsoft-edge|microsoft-edge-stable|helium)
+        local cleaned=() i=$((bin_idx + 1)) has_ozone=false has_a11y=false
         while (( i < ${#cmd[@]} )); do
           arg="${cmd[$i]}"
           if [[ $arg == --user-data-dir=* ]]; then
@@ -652,6 +716,12 @@ cmd_run() {
             fi
             has_safe_profile=true
             i=$((i + 1))
+          elif [[ $arg == "--ozone-platform" || $arg == --ozone-platform=* ]]; then
+            has_ozone=true
+            cleaned+=("$arg")
+          elif [[ $arg == "--force-renderer-accessibility" ]]; then
+            has_a11y=true
+            cleaned+=("$arg")
           else
             cleaned+=("$arg")
           fi
@@ -659,12 +729,9 @@ cmd_run() {
         done
         local extra_flags=()
         if [[ $has_safe_profile == false ]]; then
-          extra_flags+=("--user-data-dir=$BG_CHROME_PROFILE" "--no-first-run" "--no-default-browser-check" "--ozone-platform=wayland")
+          extra_flags+=("--user-data-dir=$BG_CHROME_PROFILE" "--no-first-run" "--no-default-browser-check")
         fi
-        local has_a11y=false
-        for arg in "${cleaned[@]}"; do
-          [[ $arg == "--force-renderer-accessibility" ]] && { has_a11y=true; break; }
-        done
+        [[ $has_ozone == false ]] && extra_flags+=("--ozone-platform=wayland")
         [[ $has_a11y == false ]] && extra_flags+=("--force-renderer-accessibility")
         cmd=(
           "${cmd[@]:0:$((bin_idx + 1))}"
@@ -672,21 +739,48 @@ cmd_run() {
           "${cleaned[@]}"
         ) ;;
       firefox|firefox-esr|librewolf|zen-browser)
-        local has_profile=false
-        for arg in "${cmd[@]:$((bin_idx + 1))}"; do
-          case "$arg" in
-            --profile|--profile=*|-profile|-P) has_profile=true; break ;;
-          esac
+        local ff_prof="$BG_STATE_DIR/firefox-profile"
+        mkdir -p "$ff_prof"
+        local ff_cleaned=() i=$((bin_idx + 1)) has_profile=false has_no_remote=false
+        while (( i < ${#cmd[@]} )); do
+          arg="${cmd[$i]}"
+          if [[ $arg == --profile=* || $arg == -profile=* ]]; then
+            local pval="${arg#*=}"
+            if bg_is_live_browser_profile "$pval"; then
+              ff_cleaned+=("--profile" "$ff_prof")
+            else
+              ff_cleaned+=("--profile" "$pval")
+            fi
+            has_profile=true
+          elif [[ ( $arg == "--profile" || $arg == "-profile" ) && $((i + 1)) -lt ${#cmd[@]} ]]; then
+            local pval="${cmd[$((i + 1))]}"
+            if bg_is_live_browser_profile "$pval"; then
+              ff_cleaned+=("--profile" "$ff_prof")
+            else
+              ff_cleaned+=("--profile" "$pval")
+            fi
+            has_profile=true
+            i=$((i + 1))
+          elif [[ $arg == "-P" ]]; then
+            ff_cleaned+=("--profile" "$ff_prof")
+            has_profile=true
+            (( i + 1 < ${#cmd[@]} )) && i=$((i + 1))
+          elif [[ $arg == "--no-remote" || $arg == "-no-remote" ]]; then
+            has_no_remote=true
+            ff_cleaned+=("$arg")
+          else
+            ff_cleaned+=("$arg")
+          fi
+          i=$((i + 1))
         done
-        if [[ $has_profile == false ]]; then
-          mkdir -p "$BG_STATE_DIR/firefox-profile"
-          cmd=(
-            "${cmd[@]:0:$((bin_idx + 1))}"
-            "--no-remote"
-            "--profile" "$BG_STATE_DIR/firefox-profile"
-            "${cmd[@]:$((bin_idx + 1))}"
-          )
-        fi ;;
+        local ff_extra=()
+        [[ $has_no_remote == false ]] && ff_extra+=("--no-remote")
+        [[ $has_profile == false ]] && ff_extra+=("--profile" "$ff_prof")
+        cmd=(
+          "${cmd[@]:0:$((bin_idx + 1))}"
+          "${ff_extra[@]}"
+          "${ff_cleaned[@]}"
+        ) ;;
     esac
   fi
 
@@ -1529,6 +1623,10 @@ cmd_peek() {
   shift || true
   case "$sub" in
     start)
+      if [[ ${OMA_USE_NO_LIVE_LAUNCH:-0} == "1" && ${OMA_ALLOW_LIVE_DISPLAY:-0} != "1" ]]; then
+        echo "oma-use bg peek: blocked while OMA_USE_NO_LIVE_LAUNCH=1 (peek opens a live desktop window; use 'oma-use bg shot' for headless inspection, or set OMA_ALLOW_LIVE_DISPLAY=1 when explicitly requested)." >&2
+        exit 126
+      fi
       load_bg_env
       local size="480x360"
       while [[ $# -gt 0 ]]; do

@@ -3,6 +3,9 @@
 
 set -euo pipefail
 
+# Isolate mocked CLI tests from caller-level agent live-display guard variables and live display sockets
+unset OMA_USE_NO_LIVE_LAUNCH OMA_ALLOW_LIVE_DISPLAY WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE
+
 REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -297,18 +300,31 @@ echo "=== 8. Test live-launch guard & bg browser SingletonSocket wrapper ==="
 set +e
 guard_err=$(OMA_USE_NO_LIVE_LAUNCH=1 "$REPO_DIR/bin/oma-use" launch --url https://example.com 2>&1)
 guard_rc=$?
+peek_err=$(OMA_USE_NO_LIVE_LAUNCH=1 "$REPO_DIR/bin/oma-use-bg" peek start 2>&1)
+peek_rc=$?
 set -e
 assert_eq "launch.blocked.rc" "$guard_rc" "126"
 grep -q "oma-use bg" <<<"$guard_err" || { echo "FAIL: expected oma-use bg hint in guard_err: $guard_err" >&2; exit 1; }
 (( ++PASS ))
+assert_eq "peek.blocked.rc" "$peek_rc" "126"
+grep -q "OMA_USE_NO_LIVE_LAUNCH=1" <<<"$peek_err" || { echo "FAIL: expected guard hint in peek_err: $peek_err" >&2; exit 1; }
+(( ++PASS ))
 
 BG_WRAP_DIR="$TMP/bg-wrap"
 mkdir -p "$BG_WRAP_DIR/real" "$BG_WRAP_DIR/state/bin"
+cat >"$BG_WRAP_DIR/real/chromium" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@"
+EOF
 cat >"$BG_WRAP_DIR/real/brave" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@"
 EOF
-chmod +x "$BG_WRAP_DIR/real/brave"
+cat >"$BG_WRAP_DIR/real/firefox" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@"
+EOF
+chmod +x "$BG_WRAP_DIR/real/chromium" "$BG_WRAP_DIR/real/brave" "$BG_WRAP_DIR/real/firefox"
 (
   export BG_STATE_DIR="$BG_WRAP_DIR/state"
   # shellcheck disable=SC1090
@@ -318,9 +334,24 @@ chmod +x "$BG_WRAP_DIR/real/brave"
 wrap_out1=$(HOME="$TMP/fakehome" OMA_USE_BG_STATE_DIR="$BG_WRAP_DIR/state" OMA_USE_BG_CHROME_PROFILE="$BG_WRAP_DIR/state/chromium-profile" \
   PATH="$BG_WRAP_DIR/state/bin:$BG_WRAP_DIR/real:$PATH" brave https://example.com)
 grep -q -- "--user-data-dir=$BG_WRAP_DIR/state/chromium-profile" <<<"$wrap_out1" || { echo "FAIL: wrapper did not inject isolated profile: $wrap_out1" >&2; exit 1; }
+grep -q -- "--force-renderer-accessibility" <<<"$wrap_out1" || { echo "FAIL: wrapper did not inject a11y flag: $wrap_out1" >&2; exit 1; }
 wrap_out2=$(HOME="$TMP/fakehome" OMA_USE_BG_STATE_DIR="$BG_WRAP_DIR/state" OMA_USE_BG_CHROME_PROFILE="$BG_WRAP_DIR/state/chromium-profile" \
   PATH="$BG_WRAP_DIR/state/bin:$BG_WRAP_DIR/real:$PATH" brave "--user-data-dir=$TMP/fakehome/.config/BraveSoftware/Brave-Browser" https://example.com)
 grep -q -- "--user-data-dir=$BG_WRAP_DIR/state/chromium-profile" <<<"$wrap_out2" || { echo "FAIL: wrapper did not rewrite live profile: $wrap_out2" >&2; exit 1; }
+if grep -q "BraveSoftware" <<<"$wrap_out2"; then echo "FAIL: live profile leaked: $wrap_out2" >&2; exit 1; fi
+wrap_ff=$(HOME="$TMP/fakehome" OMA_USE_BG_STATE_DIR="$BG_WRAP_DIR/state" \
+  PATH="$BG_WRAP_DIR/state/bin:$BG_WRAP_DIR/real:$PATH" firefox --profile "$TMP/fakehome/.mozilla/firefox/default" https://example.com)
+grep -q -- "--no-remote" <<<"$wrap_ff" || { echo "FAIL: firefox wrapper missing --no-remote: $wrap_ff" >&2; exit 1; }
+grep -q -- "$BG_WRAP_DIR/state/firefox-profile" <<<"$wrap_ff" || { echo "FAIL: firefox wrapper did not rewrite live profile: $wrap_ff" >&2; exit 1; }
+if grep -q ".mozilla/firefox" <<<"$wrap_ff"; then echo "FAIL: live firefox profile leaked: $wrap_ff" >&2; exit 1; fi
+wrap_olb=$(HOME="$TMP/fakehome" OMA_USE_BG_STATE_DIR="$BG_WRAP_DIR/state" OMA_USE_BG_CHROME_PROFILE="$BG_WRAP_DIR/state/chromium-profile" \
+  PATH="$BG_WRAP_DIR/state/bin:$BG_WRAP_DIR/real:/usr/bin:/bin" omarchy-launch-browser https://example.com)
+grep -q -- "--user-data-dir=$BG_WRAP_DIR/state/chromium-profile" <<<"$wrap_olb" || { echo "FAIL: omarchy-launch-browser shim did not route to isolated bg browser: $wrap_olb" >&2; exit 1; }
+set +e
+PATH="$BG_WRAP_DIR/state/bin:$BG_WRAP_DIR/real:/usr/bin:/bin" omarchy-cmd-browser-handoff brave https://example.com
+handoff_rc=$?
+set -e
+assert_eq "bg.handoff.disabled" "$handoff_rc" "1"
 (( ++PASS ))
 
 echo "ALL TESTS PASSED ($PASS assertions)"
