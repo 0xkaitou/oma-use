@@ -347,13 +347,65 @@ cmd_run() {
   fi
 
   local cmd=("$@")
-  # Isolate Chromium-family browsers so they NEVER hand off a tab to the user's live browser
-  local base
-  base=$(basename -- "${cmd[0]}")
-  case "$base" in
-    chromium|chromium-browser|google-chrome|google-chrome-stable|brave|brave-browser)
-      cmd=("${cmd[0]}" "--user-data-dir=$BG_CHROME_PROFILE" "--no-first-run" "--ozone-platform=wayland" "${cmd[@]:1}") ;;
-  esac
+  # Scan past leading `env` / `KEY=VAL` wrappers so Chromium/Firefox isolation STILL triggers
+  # when callers run e.g. `oma-use bg run -- env GTK_THEME=Adwaita chromium ...`
+  local bin_idx=0
+  while (( bin_idx < ${#cmd[@]} )); do
+    local tok="${cmd[$bin_idx]}"
+    local tok_base
+    tok_base=$(basename -- "$tok")
+    if [[ $tok_base == "env" ]]; then
+      bin_idx=$((bin_idx + 1))
+      while (( bin_idx < ${#cmd[@]} )); do
+        case "${cmd[$bin_idx]}" in
+          --)          bin_idx=$((bin_idx + 1)); break ;;
+          -u|--unset)  bin_idx=$((bin_idx + 2)) ;;
+          -*)          bin_idx=$((bin_idx + 1)) ;;
+          *=*)         bin_idx=$((bin_idx + 1)) ;;
+          *)           break ;;
+        esac
+      done
+    elif [[ $tok == *=* ]]; then
+      bin_idx=$((bin_idx + 1))
+    else
+      break
+    fi
+  done
+
+  local base="app"
+  if (( bin_idx < ${#cmd[@]} )); then
+    base=$(basename -- "${cmd[$bin_idx]}")
+    # Isolate Chromium-family and Firefox-family browsers so they NEVER hand off a tab
+    # via SingletonSocket / remote IPC to the user's live desktop browser
+    local has_profile=false arg
+    for arg in "${cmd[@]:$((bin_idx + 1))}"; do
+      case "$arg" in
+        --user-data-dir|--user-data-dir=*|--profile|--profile=*|-P) has_profile=true; break ;;
+      esac
+    done
+    case "$base" in
+      chromium|chromium-browser|google-chrome|google-chrome-stable|brave|brave-browser|vivaldi|microsoft-edge)
+        if [[ $has_profile == false ]]; then
+          cmd=(
+            "${cmd[@]:0:$((bin_idx + 1))}"
+            "--user-data-dir=$BG_CHROME_PROFILE"
+            "--no-first-run"
+            "--ozone-platform=wayland"
+            "${cmd[@]:$((bin_idx + 1))}"
+          )
+        fi ;;
+      firefox|firefox-esr|librewolf|zen-browser)
+        if [[ $has_profile == false ]]; then
+          mkdir -p "$BG_STATE_DIR/firefox-profile"
+          cmd=(
+            "${cmd[@]:0:$((bin_idx + 1))}"
+            "--no-remote"
+            "--profile" "$BG_STATE_DIR/firefox-profile"
+            "${cmd[@]:$((bin_idx + 1))}"
+          )
+        fi ;;
+    esac
+  fi
 
   local log="$BG_STATE_DIR/logs/$(date +%Y%m%d-%H%M%S)-${base}.log"
   mkdir -p "$BG_STATE_DIR/logs"
