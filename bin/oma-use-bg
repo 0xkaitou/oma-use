@@ -740,6 +740,19 @@ bg_compile_op() {
   esac
 }
 
+bg_sway_exec() {
+  local out rc=0
+  out=$(SWAYSOCK="$BG_SWAYSOCK" swaymsg -r "$1" 2>&1) || rc=$?
+  if (( rc != 0 )); then
+    # Sway exits 2 when a tiled resize hits a sibling's min/max clamp; match Hyprland's clamp behavior
+    if ! jq -e 'type == "array" and all(.[]; .success == true or ((.error // "") | test("Cannot resize"; "i")))' <<<"$out" >/dev/null 2>&1; then
+      printf '%s\n' "$out" >&2
+      return "$rc"
+    fi
+  fi
+  return 0
+}
+
 cmd_batch() {
   load_bg_env
   (( $# > 0 )) || { echo "Usage: oma-use bg batch <op>..." >&2; exit 1; }
@@ -749,7 +762,7 @@ cmd_batch() {
     [[ -n $frag ]] && joined+="${joined:+ ; }$frag"
   done
   [[ -n $joined ]] || exit 0
-  SWAYSOCK="$BG_SWAYSOCK" swaymsg "$joined" >/dev/null
+  bg_sway_exec "$joined"
 }
 
 cmd_single_op() {
@@ -759,7 +772,7 @@ cmd_single_op() {
   local frag
   frag=$(bg_compile_op "$op_name $*") || exit 1
   [[ -n $frag ]] || exit 0
-  SWAYSOCK="$BG_SWAYSOCK" swaymsg "$frag" >/dev/null
+  bg_sway_exec "$frag"
 }
 
 cmd_move() {
