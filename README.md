@@ -2,6 +2,8 @@
 
 **Fast, zero-dependency Computer Use CLI + Agent Skill for [Omarchy](https://omarchy.org) Linux (Hyprland + Wayland).**
 
+![oma-use — 20ms atomic Hyprland tiling & isolated hidden Wayland display](assets/preview.png)
+
 Two flagship capabilities in one tiny Bash + `jq` toolkit (zero Python venvs, zero Rust builds, zero root, **zero MCP context-window tax**):
 
 1. **Zero-Interruption Hidden Background Display (`oma-use bg`) + Native Omarchy Top-Bar Hover-Peek Widget:** Give background agents their **own Wayland display, own virtual mouse cursor, own keyboard, own clipboard, own private D-Bus + isolated AT-SPI2 accessibility bus, and isolated Chromium/Firefox profiles**. A native Omarchy Quickshell bar plugin (`0xkaitou.oma-use`) stays invisible when idle (0% CPU, zero polling) and lights up (`󱄄 2`) whenever a background agent is active — hover to open a **live-refreshing preview card** with quick **Pop Out / Clean / Stop** controls.
