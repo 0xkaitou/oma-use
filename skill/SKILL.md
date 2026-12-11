@@ -66,6 +66,7 @@ When the user asks to inspect or rearrange their **live** Hyprland workspace:
 oma-use windows [--workspace ID|active] [--proc] [--json]
 oma-use window focus|split|move|swap|resize|float|fullscreen|close ...
 oma-use workspace list|focus|layout|move-monitor ...
+oma-use layout save|restore|list|show|auto [on|off|status]   # save/restore exact dwindle layouts & toggle once-per-boot auto-restore
 oma-use shot [--monitor NAME|--window ADDR|--region X,Y,W,H] [--grid [200]] [--scale 1920] [--out FILE] [--json]
 oma-use record start [--monitor NAME] [--out FILE] [--audio] [--mic] [--json]
 oma-use record status [--json] && oma-use record stop [--json]

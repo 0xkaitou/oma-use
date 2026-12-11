@@ -77,6 +77,7 @@ Window & Tiling (Hyprland 0.57+ Lua & legacy compatible, zero focus theft):
                                                  Single-window control
   workspace|ws <list|focus|layout|move-monitor> ...
                                                  Workspace inspection and switching
+  layout <save|restore|list|show|auto> ...       Save/restore Hyprland dwindle layouts & toggle once-per-boot auto-restore
 
 Capture, Background Desktop & Apps:
   bg <start|stop|status|run|tree|click|type|shot|record|batch|...> ...
@@ -1082,6 +1083,7 @@ case "$sub" in
   batch)           exec "$(helper_bin omarchy-hyprland-window-batch)" "$@" ;;
   window|win)      cmd_window "$@" ;;
   workspace|ws)    cmd_workspace "$@" ;;
+  layout)          exec python3 "$(lib_file oma-use-layout.py)" "$@" ;;
   shot|screenshot) cmd_shot "$@" ;;
   record|rec)      cmd_record "$@" ;;
   launch|open)     cmd_launch "$@" ;;

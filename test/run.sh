@@ -248,6 +248,7 @@ HOME="$FAKE_HOME" XDG_CONFIG_HOME="$FAKE_HOME/.config" XDG_STATE_HOME="$FAKE_HOM
 [[ -r "$FAKE_HOME/.local/lib/oma-use/oma-use-hypr.sh" ]] || { echo "FAIL: lib not installed" >&2; exit 1; }
 [[ -x "$FAKE_HOME/.local/lib/oma-use/oma-use-bg-pointer.py" ]] || { echo "FAIL: bg pointer helper not installed" >&2; exit 1; }
 [[ -x "$FAKE_HOME/.local/lib/oma-use/oma-use-a11y.py" ]] || { echo "FAIL: a11y helper not installed" >&2; exit 1; }
+[[ -x "$FAKE_HOME/.local/lib/oma-use/oma-use-layout.py" ]] || { echo "FAIL: layout helper not installed" >&2; exit 1; }
 [[ -r "$FAKE_HOME/.agents/skills/oma-use/SKILL.md" ]] || { echo "FAIL: skill not installed" >&2; exit 1; }
 [[ -r "$FAKE_HOME/.config/omarchy/plugins/0xkaitou.oma-use/manifest.json" ]] || { echo "FAIL: bar plugin not installed" >&2; exit 1; }
 [[ -r "$FAKE_HOME/.config/omarchy/plugins/0xkaitou.oma-use/BarWidget.qml" ]] || { echo "FAIL: bar plugin QML missing" >&2; exit 1; }
@@ -286,5 +287,10 @@ if python3 -c "import PIL" 2>/dev/null; then
     (( ++PASS ))
   fi
 fi
+
+echo "=== 7. Test oma-use layout save/restore/auto & shutdown-storm guard ==="
+python3 -m py_compile "$REPO_DIR/lib/oma-use-layout.py"
+python3 -m unittest -v "$REPO_DIR/test/test_layout.py"
+(( ++PASS ))
 
 echo "ALL TESTS PASSED ($PASS assertions)"
