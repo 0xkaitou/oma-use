@@ -2,17 +2,12 @@
 
 **Fast, zero-dependency Computer Use CLI + Agent Skill for [Omarchy](https://omarchy.org) Linux (Hyprland + Wayland).**
 
-Pure Bash + `jq` + stock Omarchy/Wayland tools. No Python virtualenv, no Rust build, no root, no background daemon, and **zero MCP context-window bloat**. Works identically with Claude Code, Codex, Gemini/Antigravity, OpenCode, Pi, and plain shell scripts.
+Two flagship capabilities in one tiny Bash + `jq` toolkit (zero Python venvs, zero Rust builds, zero root, **zero MCP context-window tax**):
 
-## Why
+1. **Zero-Interruption Hidden Background Display (`oma-use bg`):** Give background agents their **own Wayland display, own virtual mouse cursor, own keyboard, own clipboard, own private D-Bus, and isolated Chromium profile** — so agents can open apps, click, drag, scroll, type, screenshot, and record 60fps video while you keep working on your screen completely undisturbed.
+2. **20ms 1-Frame Atomic Tiling & Live Desktop Control (`oma-use`):** Inspect your live desktop in 1 call (`state`), execute complex multi-window rearranges in a single ~20ms `hyprctl --batch` compositor frame without stealing focus (`batch`), record persistent multi-turn 60fps videos (`record`), and search live Omarchy commands & Hyprland Lua bindings (`find`).
 
-Coding agents on Omarchy lose minutes to four avoidable bottlenecks:
-1. **Hyprland syntax churn:** Guessing legacy `hyprctl dispatch` strings on Hyprland 0.57+ Lua (`hl.dsp.*`) or probing configs across 6+ tool turns.
-2. **Sequential window rearranges:** Running one `hyprctl` call per turn — bouncing focus across windows and burning minutes for a layout change.
-3. **Ephemeral-shell screen recording:** `omarchy screenrecord` getting killed when a tool shell exits between turns.
-4. **Command discovery:** Grepping `/usr/bin` to find the right `omarchy` command or binding.
-
-On an 8-operation asymmetric tiling rearrange + exact restore (16 Hyprland ops total):
+## Benchmark: Complex 8-Op Rearrange + Restore (16 Hyprland Ops)
 
 | Method | Wall time | Compositor frames | Focus theft |
 |---|---:|---:|---|
@@ -33,92 +28,89 @@ cd oma-use
 ./install.sh
 ```
 
-This installs:
-- `oma-use` and the standalone `omarchy-hyprland-window-*` helpers into `~/.local/bin/`
-- `oma-use-hypr.sh` into `~/.local/lib/oma-use/`
-- The agent skill into `~/.agents/skills/oma-use/SKILL.md` (and symlinks it into any existing `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/config/skills`, or `~/.config/opencode/skills` directories)
+> **Note for `oma-use bg` (isolated hidden display):** Everything for live desktop control runs on 100% stock Omarchy packages (`hyprctl`, `jq`, `grim`, `wf-recorder`, `wtype`, `wl-clipboard`, `systemd-run`). For the isolated hidden display (`oma-use bg`), install `sway` once if not already present: `omarchy pkg add sway`.
 
-Never modifies `/usr/share/omarchy`. Uninstall anytime with `./uninstall.sh`.
+Installs into `~/.local/bin/`, `~/.local/lib/oma-use/`, and `~/.agents/skills/oma-use/` (auto-symlinking into Claude Code, Codex, Gemini/Antigravity, and OpenCode skill directories). Never modifies `/usr/share/omarchy`. Uninstall anytime with `./uninstall.sh`.
 
-## Commands
+## 1. Isolated Hidden Background Display (`oma-use bg`)
 
-### 1. Observe (`state`, `windows`, `shot`)
+Your agent gets its own seat — **your physical cursor never moves, your keyboard focus never shifts, your clipboard stays untouched, and browsers never hijack your open tabs**:
+
 ```bash
-# 1-call (<40ms) desktop snapshot: monitors, workspace, windows + terminal foreground commands, layout, recording, cursor
-oma-use state
-oma-use state --json
+# Start a hidden 1920x1080 Wayland display (GPU gles2 with pixman fallback)
+oma-use bg start --size 1920x1080
 
-# Window list sorted by (workspace, x, y), with * on the active window and --proc for terminal child commands
-oma-use windows --workspace active --proc
-oma-use windows --workspace active --proc --json
+# Launch any GUI app, TUI, or browser (Chromium/Brave auto-get an isolated profile)
+oma-use bg run --wait -- foot -e btop
+oma-use bg run --wait -- chromium https://omarchy.org
 
-# Instant non-interactive Wayland screenshot via grim (no slurp picker, no editor, no clipboard touch)
-oma-use shot                                   # focused monitor
-oma-use shot --window 0x55a1b2c3d4e0           # exact window geometry
-oma-use shot --monitor HDMI-A-1 --scale 1920   # downscaled for fast vision tokens
+# Agent's OWN cursor (zwlr_virtual_pointer_v1 — never touches your physical pointer)
+oma-use bg move 640 400
+oma-use bg click 640 400                      # --button right|middle, --double
+oma-use bg scroll 3 640 400                   # +down / -up
+oma-use bg drag 200 300 700 300 --steps 12
+
+# Agent's OWN keyboard & clipboard (never touches your live seat or clipboard)
+oma-use bg type "hello from hidden display"
+oma-use bg key ctrl+l Return
+oma-use bg clip set "isolated clip" && oma-use bg clip get
+
+# Live 60fps screenshots & video recording of the hidden display while you work
+oma-use bg shot --out /tmp/bg.png
+oma-use bg record start --out ~/Videos/bg-demo.mp4
+oma-use bg record stop --json
+
+# Clean up windows or tear down the hidden display
+oma-use bg clean
+oma-use bg stop
 ```
 
-### 2. Atomic Tiling & Workspace Control (`batch`, `window`, `workspace`)
-Every tiling command supports **Hyprland 0.57+ Lua (`hl.dsp.*`) with automatic legacy `hyprctl dispatch` fallback**, validates window addresses before dispatching, and restores your previous typing focus when targeting another window by address.
+## 2. Live Omarchy Desktop Control (`oma-use`)
+
+### Observe (`state`, `windows`, `shot`)
+```bash
+oma-use state                                  # 1-call desktop snapshot (monitors, ws, windows+proc, layout, recording, cursor)
+oma-use state --json
+oma-use windows --workspace active --proc      # resolves terminal foreground commands (foot/kitty/ghostty)
+oma-use shot --window 0x55a1... --scale 1280   # non-interactive grim PNG (no picker, no editor, no clipboard touch)
+```
+
+### 1-Frame Atomic Tiling (`batch`, `window`, `workspace`)
+Dual-compatible with **Hyprland 0.57+ Lua (`hl.dsp.*`)** and **legacy `hyprctl dispatch`** syntax:
 
 ```bash
-# Execute multiple splits, moves, swaps, and resizes in ONE atomic hyprctl --batch IPC call
+# Execute multiple swaps, splits, moves, and resizes in ONE compositor frame
 oma-use batch \
   "swap l 0x55a1..." \
   "split 0x55a2..." \
   "move l 0x55a3..." \
   "resize 120 0 0x55a1..."
 
-# Single-window operations
-oma-use window focus left                      # or 0x55a1...
-oma-use window split 0x55a1...
-oma-use window move left 0x55a1...             # or workspace:2 0x55a1... --silent
-oma-use window swap down 0x55a1...
-oma-use window resize -100 50 0x55a1...
-oma-use window float toggle 0x55a1...
-oma-use window fullscreen maximize 0x55a1...
-oma-use window close 0x55a1...
-
-# Workspace control
-oma-use workspace list
-oma-use workspace focus 3                      # or next | prev | previous
-oma-use workspace layout dwindle               # current | dwindle | floating | scrolling | toggle
-oma-use workspace move-monitor r
+# Single-window & workspace control
+oma-use window focus|split|move|swap|resize|float|fullscreen|close ...
+oma-use workspace list|focus|layout|move-monitor ...
 ```
 
-### 3. Persistent Screen Recording (`record`)
-Runs inside a detached `systemd --user` transient unit so recordings survive across ephemeral agent tool calls, cleanly finalizes the MP4, and reports path + resolution/fps/duration:
-
+### Persistent Recording, Launch & Live Discovery (`record`, `launch`, `key`, `type`, `find`, `doctor`)
 ```bash
-oma-use record start                           # focused monitor via omarchy screenrecord
-oma-use record start --monitor HDMI-A-2 --out ~/Videos/demo.mp4
-oma-use record status --json
-oma-use record stop --json                     # stops, waits for MP4 flush, prints path + metadata
-```
+# Persistent screen recording via systemd-run --user (survives across agent tool turns)
+oma-use record start && oma-use record stop --json
 
-### 4. Launch, Input & Live Omarchy Discovery (`launch`, `key`, `type`, `find`, `doctor`)
-```bash
-# Launch app/URL/TUI and wait for the new Hyprland window address
+# Launch app/URL/TUI and block until its Hyprland window maps, returning its address
 oma-use launch --url https://omarchy.org --wait --json
-oma-use launch --tui btop --wait
 
-# Native Wayland keystrokes & shortcuts (uses Hyprland send_key_state down/up — no stuck keys)
+# Native Wayland input (send_key_state down/up — no stuck keys)
 oma-use key ctrl+r --window 0x55a1...
-oma-use type --window 0x55a1... "hello world"
-oma-use cursor pos
-oma-use cursor move 1200 700
+oma-use type --window 0x55a1... "hello"
 
-# Search live installed `omarchy commands --json` + default Hyprland Lua bindings (never stale)
+# Live discovery over installed `omarchy commands --json` + default Hyprland Lua bindings
 oma-use find screenrecord
-oma-use find split --json
-
-# Verify dependencies and Hyprland Lua mode
 oma-use doctor
 ```
 
 ## Upstream Compatibility
 
-Every `bin/omarchy-hyprland-window-*` helper follows Omarchy's native `# omarchy:summary=` / `# omarchy:args=` / `# omarchy:examples=` metadata format and passes `omarchy commands --check`, so they can also be dropped straight into `omacom/omarchy`.
+All `bin/omarchy-hyprland-window-*` helpers follow Omarchy's native `# omarchy:summary=` / `# omarchy:args=` / `# omarchy:examples=` metadata convention and pass `omarchy commands --check`.
 
 ## Testing
 

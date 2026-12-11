@@ -63,7 +63,9 @@ Window & Tiling (Hyprland 0.57+ Lua & legacy compatible, zero focus theft):
   workspace|ws <list|focus|layout|move-monitor> ...
                                                  Workspace inspection and switching
 
-Capture & Apps:
+Capture, Background Desktop & Apps:
+  bg <start|stop|status|run|windows|click|move|scroll|drag|type|key|clip|shot|record|clean> ...
+                                                 Isolated hidden desktop (own cursor, keyboard, clipboard — zero interruption)
   record <start|stop|status> ...                 Agent-safe persistent screen recording (survives across tool calls)
   launch <target> [--url|--tui|--app] [--wait] [--timeout SEC] [--json]
                                                  Launch app/URL/TUI and optionally wait for its window address
@@ -892,7 +894,7 @@ cmd_doctor() {
     fi
   fi
 
-  local tools=(hyprctl jq grim wf-recorder wtype wl-copy wl-paste systemd-run omarchy ffprobe)
+  local tools=(hyprctl jq grim wf-recorder wtype wl-copy wl-paste systemd-run omarchy ffprobe sway python3)
   local rows=()
   local t p
   for t in "${tools[@]}"; do
@@ -922,6 +924,7 @@ shift
 case "$sub" in
   -h|--help|help)  usage; exit 0 ;;
   -v|--version|version) echo "oma-use $OMA_USE_VERSION"; exit 0 ;;
+  bg)              exec "$(helper_bin oma-use-bg)" "$@" ;;
   state)           cmd_state "$@" ;;
   windows|ls)      exec "$(helper_bin omarchy-hyprland-window-list)" "$@" ;;
   batch)           exec "$(helper_bin omarchy-hyprland-window-batch)" "$@" ;;

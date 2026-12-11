@@ -32,10 +32,12 @@ fi
 mkdir -p "$BIN_DIR" "$LIB_DIR" "$SKILL_DIR"
 
 install -m 0755 "$SRC_DIR/bin/oma-use" "$BIN_DIR/oma-use"
+install -m 0755 "$SRC_DIR/bin/oma-use-bg" "$BIN_DIR/oma-use-bg"
 for f in "$SRC_DIR"/bin/omarchy-hyprland-window-*; do
   install -m 0755 "$f" "$BIN_DIR/$(basename "$f")"
 done
 install -m 0644 "$SRC_DIR/lib/oma-use-hypr.sh" "$LIB_DIR/oma-use-hypr.sh"
+install -m 0755 "$SRC_DIR/lib/oma-use-bg-pointer.py" "$LIB_DIR/oma-use-bg-pointer.py"
 install -m 0644 "$SRC_DIR/skill/SKILL.md" "$SKILL_DIR/SKILL.md"
 
 # Wire the agent skill into any installed coding-agent harness skill directories

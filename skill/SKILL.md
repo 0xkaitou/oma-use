@@ -1,59 +1,68 @@
 ---
 name: oma-use
 description: >
-  Fast, zero-dependency Computer Use CLI for Omarchy Linux (Hyprland + Wayland). Use whenever the user
-  asks to inspect the desktop, rearrange/tile/split/move/swap/resize windows, switch workspaces, take a
-  screenshot, record the screen across turns, launch apps and grab their window address, send keys/text,
-  or discover Omarchy commands and Hyprland bindings.
+  Fast, zero-dependency Computer Use CLI for Omarchy Linux (Hyprland + Wayland) with an isolated
+  hidden background display (own cursor, own keyboard, own clipboard) and 1-frame atomic tiling.
+  Use whenever the user asks to inspect or rearrange desktop windows, run/test GUI apps without
+  interrupting them, take screenshots, record the screen across turns, or discover Omarchy commands.
 ---
 
 # Omarchy Computer Use (`oma-use`)
 
-Use `oma-use` instead of guessing raw `hyprctl dispatch` syntax or hunting through `/usr/bin/omarchy-*`. It uses stock Omarchy/Wayland tools, handles Hyprland 0.57+ Lua (`hl.dsp.*`) and legacy syntax automatically, executes multi-window rearranges in a single compositor frame (~20ms), and keeps screen recordings alive across agent turns via `systemd-run --user`.
+Use `oma-use` instead of guessing raw `hyprctl dispatch` syntax or touching the user's live seat when running background GUI work.
 
-## Fast 2-Turn Workflow
+## Golden Rule: Background Work Stays Hidden (`oma-use bg`)
 
-1. **Observe in 1 call (<40ms, no screenshot needed unless reading visual content inside panes):**
+When launching/testing GUI apps, clicking, typing, or browsing in the background, use **`oma-use bg`** — it runs an isolated headless Wayland display with its **own Wayland socket, own cursor, own keyboard, own clipboard, own private D-Bus, and isolated Chromium profile**. The user's physical cursor, keyboard focus, and clipboard are NEVER touched.
+
+```bash
+oma-use bg start [--size 1920x1080]
+oma-use bg run --wait -- foot -e btop          # Chromium/Brave get an isolated profile automatically
+oma-use bg windows [--json]
+oma-use bg click 640 400 [--button right] [--double]
+oma-use bg move 640 400
+oma-use bg scroll 3 [640 400]                  # +down / -up
+oma-use bg drag 200 300 700 300 [--steps 12]
+oma-use bg type "hello"
+oma-use bg key ctrl+l Return
+oma-use bg clip set "text" && oma-use bg clip get
+oma-use bg shot [--window QUERY] [--scale 1280] [--out FILE]
+oma-use bg record start [--out FILE] && oma-use bg record stop --json
+oma-use bg clean                               # close all bg windows
+oma-use bg stop
+```
+
+## Live Desktop Control (Fast 2-Turn Workflow)
+
+When the user asks to inspect or rearrange their **live** Hyprland workspace:
+
+1. **Observe in 1 call (<120ms, no screenshot needed unless reading visual content inside panes):**
    ```bash
-   oma-use state                         # monitors, active workspace, windows + --proc, layout, recording, cursor
-   oma-use windows --workspace active --proc
+   oma-use state                               # monitors, active workspace, windows + --proc, layout, recording, cursor
    ```
-2. **Act atomically and verify in 1 call:**
+2. **Rearrange atomically in 1 compositor frame (~20ms, restores user focus automatically):**
    ```bash
    oma-use batch "split 0x..." "move l 0x..." "swap d 0x..." && oma-use windows --workspace active
    ```
 
-## Command Reference
+## Full Live Command Reference
 
 ```bash
-# Desktop observation
-oma-use state [--workspace ID|active] [--json]
 oma-use windows [--workspace ID|active] [--proc] [--json]
-oma-use shot [--monitor NAME|--window ADDR|--region X,Y,W,H] [--scale 1920] [--out FILE] [--json]
-
-# Atomic tiling & window control (restores user focus automatically when targeting by address)
-oma-use batch [--no-restore] "split 0x..." "move l 0x..." "swap d 0x..." "resize 120 0 0x..."
-oma-use window focus <address|l|r|u|d|left|right|up|down>
-oma-use window split|move|swap|resize|float|fullscreen|close ...
+oma-use window focus|split|move|swap|resize|float|fullscreen|close ...
 oma-use workspace list|focus|layout|move-monitor ...
-
-# Persistent screen recording (survives ephemeral tool shells!)
+oma-use shot [--monitor NAME|--window ADDR|--region X,Y,W,H] [--scale 1920] [--out FILE] [--json]
 oma-use record start [--monitor NAME] [--out FILE] [--audio] [--mic] [--json]
-oma-use record status [--json]
-oma-use record stop [--json]            # finalizes MP4 and prints path + dimensions/duration
-
-# App launch + wait for window address
+oma-use record status [--json] && oma-use record stop [--json]
 oma-use launch [--url|--tui|--app] [--wait] [--timeout 10] [--json] <target>
-
-# Wayland input & live Omarchy discovery
-oma-use key <combo> [--window ADDR]     # e.g. ctrl+r, alt+t, Return (uses send_key_state down/up)
-oma-use type [--window ADDR] <text>     # wtype
-oma-use cursor [pos | move X Y]
-oma-use find <query> [--json]           # searches live `omarchy commands --json` + default Hyprland Lua bindings
+oma-use key <combo> [--window ADDR]            # send_key_state down/up (no stuck keys)
+oma-use type [--window ADDR] <text>
+oma-use find <query> [--json]                  # searches live `omarchy commands --json` + Hyprland Lua bindings
 oma-use doctor [--json]
 ```
 
 ## Rules
-- Never run raw `omarchy screenrecord` across multiple tool calls (the ephemeral tool shell can kill the recorder on exit) — use `oma-use record start` / `oma-use record stop`.
-- Never read the user's clipboard (`oma-use clip get`) unless they explicitly ask.
-- For any Omarchy command not listed above, run `oma-use find <keyword>` first instead of guessing.
+- Never run `ydotool` or send clicks/typing to the user's live desktop unless explicitly asked — use `oma-use bg` for background GUI work.
+- Never run raw `omarchy screenrecord` across multiple tool calls — use `oma-use record start` / `stop` (or `oma-use bg record`).
+- Never read the user's live clipboard (`oma-use clip get`) unless explicitly asked.
+- For any stock Omarchy command not listed here, run `oma-use find <keyword>` first.

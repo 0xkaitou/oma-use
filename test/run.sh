@@ -26,9 +26,10 @@ assert_contains() {
   (( ++PASS ))
 }
 
-echo "=== 1. Syntax check (bash -n) ==="
-bash -n "$REPO_DIR"/bin/oma-use "$REPO_DIR"/bin/omarchy-hyprland-window-* \
+echo "=== 1. Syntax check (bash -n & py_compile) ==="
+bash -n "$REPO_DIR"/bin/oma-use "$REPO_DIR"/bin/oma-use-bg "$REPO_DIR"/bin/omarchy-hyprland-window-* \
   "$REPO_DIR"/lib/oma-use-hypr.sh "$REPO_DIR"/install.sh "$REPO_DIR"/uninstall.sh "$REPO_DIR"/test/run.sh
+python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$REPO_DIR"/lib/oma-use-bg-pointer.py
 (( ++PASS ))
 
 echo "=== 2. Build mock Wayland/Hyprland/Omarchy toolchain ==="
@@ -242,8 +243,10 @@ FAKE_HOME="$TMP/home"
 mkdir -p "$FAKE_HOME/.claude/skills" "$FAKE_HOME/.codex/skills"
 HOME="$FAKE_HOME" "$REPO_DIR/install.sh" >/dev/null
 [[ -x "$FAKE_HOME/.local/bin/oma-use" ]] || { echo "FAIL: oma-use not installed" >&2; exit 1; }
+[[ -x "$FAKE_HOME/.local/bin/oma-use-bg" ]] || { echo "FAIL: oma-use-bg not installed" >&2; exit 1; }
 [[ -x "$FAKE_HOME/.local/bin/omarchy-hyprland-window-batch" ]] || { echo "FAIL: window-batch not installed" >&2; exit 1; }
 [[ -r "$FAKE_HOME/.local/lib/oma-use/oma-use-hypr.sh" ]] || { echo "FAIL: lib not installed" >&2; exit 1; }
+[[ -x "$FAKE_HOME/.local/lib/oma-use/oma-use-bg-pointer.py" ]] || { echo "FAIL: bg pointer helper not installed" >&2; exit 1; }
 [[ -r "$FAKE_HOME/.agents/skills/oma-use/SKILL.md" ]] || { echo "FAIL: skill not installed" >&2; exit 1; }
 [[ -L "$FAKE_HOME/.claude/skills/oma-use" ]] || { echo "FAIL: claude skill link missing" >&2; exit 1; }
 [[ -L "$FAKE_HOME/.codex/skills/oma-use" ]] || { echo "FAIL: codex skill link missing" >&2; exit 1; }
