@@ -273,9 +273,14 @@ assert_eq "a11y.resolve.ref" "$(jq -r '.name' <<<"$res_ref")" "Get Omarchy"
 assert_eq "a11y.resolve.cx" "$(jq -r '.cx' <<<"$res_ref")" "640"
 if python3 -c "import PIL" 2>/dev/null; then
   python3 -c "from PIL import Image; Image.new('RGB', (800, 600), (15, 20, 30)).save('$TMP/base.png')"
-  python3 "$REPO_DIR/lib/oma-use-a11y.py" annotate --in "$TMP/base.png" --out "$TMP/ann.png" --grid 200 --refs-file "$REFS_SAMPLE"
-  [[ -s "$TMP/ann.png" ]] || { echo "FAIL: annotated png missing" >&2; exit 1; }
+  python3 "$REPO_DIR/lib/oma-use-a11y.py" annotate --in "$TMP/base.png" --out "$TMP/ann.png" --grid 200 --refs-file "$REFS_SAMPLE" --backend pil
+  [[ -s "$TMP/ann.png" ]] || { echo "FAIL: annotated png (pil) missing" >&2; exit 1; }
   (( ++PASS ))
+  if command -v magick >/dev/null 2>&1; then
+    python3 "$REPO_DIR/lib/oma-use-a11y.py" annotate --in "$TMP/base.png" --out "$TMP/ann-magick.png" --grid 200 --refs-file "$REFS_SAMPLE" --backend magick
+    [[ -s "$TMP/ann-magick.png" ]] || { echo "FAIL: annotated png (magick) missing" >&2; exit 1; }
+    (( ++PASS ))
+  fi
 fi
 
 echo "ALL TESTS PASSED ($PASS assertions)"

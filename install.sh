@@ -1,10 +1,23 @@
 #!/usr/bin/env bash
 # Zero-sudo user-space installer for oma-use (Omarchy Linux / Hyprland)
 # Usage:
-#   ./install.sh
+#   ./install.sh [--with-deps]
 #   curl -fsSL https://raw.githubusercontent.com/0xkaitou/oma-use/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/0xkaitou/oma-use/main/install.sh | bash -s -- --with-deps
 
 set -euo pipefail
+
+WITH_DEPS=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --with-deps) WITH_DEPS=true; shift ;;
+    -h|--help)
+      echo "Usage: install.sh [--with-deps]" >&2
+      echo "  --with-deps  Also install missing optional Omarchy packages (e.g. sway for oma-use bg)" >&2
+      exit 0 ;;
+    *) echo "Unknown option: $1" >&2; exit 1 ;;
+  esac
+done
 
 REPO_URL="${OMA_USE_REPO_URL:-https://github.com/0xkaitou/oma-use.git}"
 BIN_DIR="${OMA_USE_BIN_DIR:-$HOME/.local/bin}"
@@ -69,7 +82,20 @@ case ":$PATH:" in
     ;;
 esac
 
+if [[ $WITH_DEPS == true ]] && ! command -v sway >/dev/null 2>&1; then
+  if command -v omarchy >/dev/null 2>&1; then
+    echo ""
+    echo "Installing sway for oma-use bg..."
+    omarchy pkg add sway || true
+  fi
+fi
+
 if [[ -x "$BIN_DIR/oma-use" ]]; then
   echo ""
   "$BIN_DIR/oma-use" doctor || true
+  if ! command -v sway >/dev/null 2>&1; then
+    echo ""
+    echo "Tip: For the isolated hidden display (oma-use bg), install sway once:"
+    echo "  omarchy pkg add sway"
+  fi
 fi

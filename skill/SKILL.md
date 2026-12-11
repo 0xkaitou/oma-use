@@ -16,21 +16,24 @@ Use `oma-use` instead of guessing raw `hyprctl dispatch` syntax or touching the 
 When launching/testing GUI apps, clicking, typing, or browsing in the background, use **`oma-use bg`** — it runs an isolated headless Wayland display with its **own Wayland socket, own cursor, own keyboard, own clipboard, own private D-Bus, and isolated Chromium profile**. The user's physical cursor, keyboard focus, and clipboard are NEVER touched.
 
 ```bash
-oma-use bg start [--size 1920x1080]
-oma-use bg run --wait -- foot -e btop          # Chromium/Brave get an isolated profile + AT-SPI2 automatically
+oma-use bg [--session NAME] start [--size 1920x1080]   # parallel agents use distinct --session names!
+oma-use bg sessions [--json]                           # list all active hidden desktop sessions
+oma-use bg run --wait -- foot -e btop                  # Chromium/Brave get an isolated profile + AT-SPI2 automatically
 oma-use bg windows [--json]
 oma-use bg batch "swap 5 6" "resize 200 0 5" "layout splitv 6"   # 1-frame atomic tiling inside bg
 oma-use bg split|move|swap|resize|float|fullscreen|layout ...
 
-# Semantic in-window targeting (zero pixel guessing — AT-SPI2 + Set-of-Mark):
+# Semantic in-window targeting, reading & waiting (zero pixel guessing, zero flaky sleeps):
 oma-use bg tree [--window QUERY] [--all] [--json]
+oma-use bg read [--window QUERY] [--ocr] [--json]                # dump visible text via AT-SPI2 (~40ms) or --ocr fallback
+oma-use bg wait (--name Q | --title Q | --idle) [--timeout 10]   # wait deterministically for UI/title/frame settle
 oma-use bg shot --som [--window QUERY] [--out FILE] [--json]     # numbered [1..N] boxes + ref table
-oma-use bg shot --grid [200] [--out FILE]                        # pixel coordinate ruler overlay
+oma-use bg shot --grid [200] [--out FILE]                        # pixel coordinate ruler overlay (PIL or magick)
 oma-use bg click --ref 4 [--double]                              # click element [4] from tree/--som
 oma-use bg click --name "Install" [--role button]                # find & click by accessible name
 oma-use bg type --name "Search" --clear --enter "hyprland"       # focus field by name, clear, type, submit
 
-# Direct coordinates, keyboard & clipboard:
+# Direct coordinates, keyboard, clipboard & live PiP peek:
 oma-use bg click 640 400 [--button right] [--double]
 oma-use bg move 640 400                        # cursor move (or `move left <id>` for window move)
 oma-use bg scroll 3 [640 400]                  # +down / -up
@@ -38,6 +41,7 @@ oma-use bg drag 200 300 700 300 [--steps 12]
 oma-use bg type "hello"
 oma-use bg key ctrl+l Return
 oma-use bg clip set "text" && oma-use bg clip get
+oma-use bg peek [start|stop|status] [--size 480x360]   # live floating corner PiP preview of bg
 oma-use bg record start [--out FILE] && oma-use bg record stop --json
 oma-use bg clean                               # close all bg windows
 oma-use bg stop

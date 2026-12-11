@@ -37,11 +37,34 @@ for candidate in \
   fi
 done
 
-BG_STATE_DIR="${OMA_USE_BG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/oma-use/bg}"
-BG_RT_DIR="${OMA_USE_BG_RT_DIR:-${XDG_RUNTIME_DIR:-/tmp}/oma-use-bg}"
-BG_UNIT="oma-use-bg.service"
-BG_POINTER_UNIT="oma-use-bg-pointer.service"
-BG_REC_UNIT="oma-use-bg-record.service"
+# Optional leading --session <name> (or OMA_USE_BG_SESSION) for parallel background agents
+BG_SESSION="${OMA_USE_BG_SESSION:-default}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -S|--session)   BG_SESSION="${2:-default}"; shift 2 ;;
+    --session=*)    BG_SESSION="${1#*=}"; shift ;;
+    *)              break ;;
+  esac
+done
+[[ $BG_SESSION =~ ^[a-zA-Z0-9._-]+$ ]] || { echo "oma-use bg: invalid session name '$BG_SESSION' (use [a-zA-Z0-9._-])" >&2; exit 1; }
+
+BG_BASE_STATE_DIR="${OMA_USE_BG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/oma-use/bg}"
+BG_BASE_RT_DIR="${OMA_USE_BG_RT_DIR:-${XDG_RUNTIME_DIR:-/tmp}/oma-use-bg}"
+if [[ $BG_SESSION == "default" ]]; then
+  BG_STATE_DIR="$BG_BASE_STATE_DIR"
+  BG_RT_DIR="$BG_BASE_RT_DIR"
+  BG_UNIT="oma-use-bg.service"
+  BG_POINTER_UNIT="oma-use-bg-pointer.service"
+  BG_REC_UNIT="oma-use-bg-record.service"
+  BG_PEEK_UNIT="oma-use-bg-peek.service"
+else
+  BG_STATE_DIR="$BG_BASE_STATE_DIR/sessions/$BG_SESSION"
+  BG_RT_DIR="${BG_BASE_RT_DIR}-${BG_SESSION}"
+  BG_UNIT="oma-use-bg-${BG_SESSION}.service"
+  BG_POINTER_UNIT="oma-use-bg-${BG_SESSION}-pointer.service"
+  BG_REC_UNIT="oma-use-bg-${BG_SESSION}-record.service"
+  BG_PEEK_UNIT="oma-use-bg-${BG_SESSION}-peek.service"
+fi
 BG_ENV_FILE="$BG_STATE_DIR/env"
 BG_REC_STATE="$BG_STATE_DIR/record.json"
 BG_REFS_FILE="$BG_STATE_DIR/refs.json"
@@ -52,12 +75,13 @@ usage() {
 oma-use bg — Isolated hidden Wayland desktop for background agents (own cursor, keyboard, clipboard)
 
 Usage:
-  oma-use bg <command> [args...]
+  oma-use bg [--session NAME] <command> [args...]
 
-Lifecycle:
+Lifecycle & Parallel Sessions:
   start [--size WxH] [--json]       Start isolated headless compositor (default 1920x1080)
   stop                              Stop hidden display and clean up its sockets/processes
   status [--json]                   Show UP/DOWN, resolution, sockets, and open windows
+  sessions [--json]                 List all active hidden desktop sessions
   env                               Print shell exports for the hidden display
   clean                             Close all windows inside the hidden display
 
@@ -80,6 +104,10 @@ Apps & Atomic Tiling (inside hidden display):
 Own Cursor, Keyboard & Semantic UI Targeting (NEVER touches user's live seat):
   tree [--window QUERY] [--all] [--json]
                                     Inspect live AT-SPI2 UI elements with refs [1..N] & screen coords
+  read [--window QUERY] [--ocr] [--json]
+                                    Read visible text from apps via AT-SPI2 (~40ms, optional --ocr fallback)
+  wait (--name Q | --title Q | --idle) [--role ROLE] [--timeout 10] [--json]
+                                    Wait deterministically until a UI element, window title, or frame settles
   move <x> <y>                      Move hidden display's own cursor
   click <x> <y> | --ref N | --name QUERY [--role ROLE] [--button left|right|middle] [--double]
   scroll <notches> [x y]            Scroll (+down / -up) on hidden display's own pointer
@@ -89,11 +117,13 @@ Own Cursor, Keyboard & Semantic UI Targeting (NEVER touches user's live seat):
   key <combo...>                    Send key(s) (e.g. Return, ctrl+l, ctrl+shift+t)
   clip <get|set> [text]             Hidden display's own clipboard (never user's)
 
-Capture & Proof:
+Capture, Live Peek & Proof:
   shot [--window QUERY] [--scale W] [--som] [--grid [STEP]] [--out FILE] [--json]
                                     Live screenshot (with optional Set-of-Mark tags or pixel grid)
   record <start|stop|status> [--out FILE] [--json]
                                     Live 60fps MP4 recording of hidden display via wf-recorder
+  peek [start|stop|status] [--size 480x360]
+                                    Open a live floating corner PiP preview of the hidden display
   live-fingerprint                  Hash live Hyprland focus + cursor (for zero-interference proof)
 EOF
 }
@@ -150,8 +180,8 @@ cmd_start() {
     return 0
   fi
 
-  systemctl --user stop "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
-  systemctl --user reset-failed "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
+  systemctl --user stop "$BG_PEEK_UNIT" "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
+  systemctl --user reset-failed "$BG_PEEK_UNIT" "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
 
   mkdir -p "$BG_STATE_DIR/logs" "$BG_RT_DIR" "$BG_CHROME_PROFILE"
   chmod 700 "$BG_RT_DIR"
@@ -284,8 +314,8 @@ EOF
 }
 
 cmd_stop() {
-  systemctl --user stop "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
-  systemctl --user reset-failed "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
+  systemctl --user stop "$BG_PEEK_UNIT" "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
+  systemctl --user reset-failed "$BG_PEEK_UNIT" "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
   rm -f "$BG_ENV_FILE" "$BG_REC_STATE" "$BG_REFS_FILE" "$BG_RT_DIR"/wayland-* "$BG_RT_DIR"/sway-ipc.*.sock "$BG_RT_DIR"/at-spi.sock 2>/dev/null || true
   if command -v fusermount3 >/dev/null 2>&1; then
     fusermount3 -uz "$BG_RT_DIR/doc" 2>/dev/null || true
@@ -467,7 +497,10 @@ cmd_run() {
   log="$BG_STATE_DIR/logs/${ts}-${base}.log"
   mkdir -p "$BG_STATE_DIR/logs"
 
-  unit="oma-use-bg-app-$(date +%s%N | tail -c 8).service"
+  # Unique per-session app unit prefix
+  local sess_tag="bg"
+  [[ $BG_SESSION != "default" ]] && sess_tag="bg-${BG_SESSION}"
+  unit="oma-use-${sess_tag}-app-$(date +%s%N | tail -c 8).service"
   local env_args=(
     --setenv=XDG_RUNTIME_DIR="$BG_RT_DIR"
     --setenv=WAYLAND_DISPLAY="$BG_WAYLAND_DISPLAY"
@@ -1105,6 +1138,247 @@ cmd_record() {
   esac
 }
 
+cmd_sessions() {
+  local json=false
+  [[ ${1:-} == "-j" || ${1:-} == "--json" ]] && json=true
+  local rows=() name envf
+  local pairs=("default:$BG_BASE_STATE_DIR/env")
+  if [[ -d "$BG_BASE_STATE_DIR/sessions" ]]; then
+    for envf in "$BG_BASE_STATE_DIR"/sessions/*/env; do
+      [[ -r $envf ]] || continue
+      name=$(basename "$(dirname "$envf")")
+      pairs+=("${name}:${envf}")
+    done
+  fi
+  local pair sname ef
+  for pair in "${pairs[@]}"; do
+    sname="${pair%%:*}"
+    ef="${pair#*:}"
+    [[ -r $ef ]] || continue
+    local BG_SWAYSOCK="" BG_RENDERER="" BG_WAYLAND_DISPLAY=""
+    # shellcheck disable=SC1090
+    source "$ef"
+    if [[ -n $BG_SWAYSOCK && -S $BG_SWAYSOCK ]] && SWAYSOCK="$BG_SWAYSOCK" swaymsg -t get_outputs >/dev/null 2>&1; then
+      local dims w h wins
+      dims=$(SWAYSOCK="$BG_SWAYSOCK" swaymsg -t get_outputs | jq -r '.[0].current_mode | "\(.width) \(.height)"')
+      read -r w h <<<"${dims:-1920 1080}"
+      wins=$(SWAYSOCK="$BG_SWAYSOCK" swaymsg -t get_tree | jq '[.. | objects | select((.type == "con" or .type == "floating_con") and .pid != null)] | length')
+      rows+=("$(jq -n --arg session "$sname" --argjson width "$w" --argjson height "$h" --argjson windows "$wins" --arg renderer "${BG_RENDERER:-gles2}" '{session: $session, up: true, width: $width, height: $height, windows: $windows, renderer: $renderer}')")
+    fi
+  done
+
+  local arr="[]"
+  if (( ${#rows[@]} > 0 )); then
+    arr=$(printf '%s\n' "${rows[@]}" | jq -s '.')
+  fi
+  if [[ $json == true ]]; then
+    printf '%s\n' "$arr"
+  else
+    if (( ${#rows[@]} == 0 )); then
+      echo "(no active hidden desktop sessions)"
+    else
+      jq -r '.[] | "\(.session)\tUP\t\(.width)x\(.height)\twindows:\(.windows)\trenderer:\(.renderer)"' <<<"$arr" |
+        awk -F'\t' '{ printf "%-16s %-4s %-12s %-12s %s\n", $1, $2, $3, $4, $5 }'
+    fi
+  fi
+}
+
+cmd_read() {
+  load_bg_env
+  local win_q="" ocr=false json=false limit=200
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -w|--window) win_q="${2:-}"; shift 2 ;;
+      --ocr)       ocr=true; shift ;;
+      --limit)     limit="${2:-200}"; shift 2 ;;
+      -j|--json)   json=true; shift ;;
+      -h|--help)
+        echo "Usage: oma-use bg read [--window QUERY] [--ocr] [--limit N] [--json]" >&2
+        exit 0 ;;
+      *) echo "Unknown option: $1" >&2; exit 1 ;;
+    esac
+  done
+  local ocr_tmp=""
+  if [[ $ocr == true ]]; then
+    ocr_tmp=$(mktemp --suffix=.png -p "${TMPDIR:-/tmp}" oma-bg-ocr-XXXXXX)
+    if [[ -n $win_q ]]; then
+      local cid geom
+      cid=$(resolve_bg_con_id "$win_q")
+      geom=$(bg_windows_json | jq -r --argjson id "$cid" '.[] | select(.id == $id) | "\(.rect[0]),\(.rect[1]) \(.rect[2])x\(.rect[3])"')
+      XDG_RUNTIME_DIR="$BG_RT_DIR" WAYLAND_DISPLAY="$BG_WAYLAND_DISPLAY" grim -g "$geom" "$ocr_tmp"
+    else
+      XDG_RUNTIME_DIR="$BG_RT_DIR" WAYLAND_DISPLAY="$BG_WAYLAND_DISPLAY" grim -o HEADLESS-1 "$ocr_tmp"
+    fi
+  fi
+  local args=(read --swaysock "$BG_SWAYSOCK" --limit "$limit")
+  [[ -n $win_q ]] && args+=(--window "$win_q")
+  [[ -n $ocr_tmp ]] && args+=(--ocr-image "$ocr_tmp")
+  [[ $json == true ]] && args+=(--json)
+  local rc=0
+  bg_run_a11y "${args[@]}" || rc=$?
+  [[ -n $ocr_tmp ]] && rm -f "$ocr_tmp"
+  return "$rc"
+}
+
+cmd_wait() {
+  load_bg_env
+  local name="" role="" title="" win_q="" idle=false timeout=10 settle="0.35" json=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --name)    name="${2:-}"; shift 2 ;;
+      --name=*)  name="${1#*=}"; shift ;;
+      --role)    role="${2:-}"; shift 2 ;;
+      --role=*)  role="${1#*=}"; shift ;;
+      --title)   title="${2:-}"; shift 2 ;;
+      --title=*) title="${1#*=}"; shift ;;
+      -w|--window) win_q="${2:-}"; shift 2 ;;
+      --idle)    idle=true; shift ;;
+      --timeout) timeout="${2:-10}"; shift 2 ;;
+      --timeout=*) timeout="${1#*=}"; shift ;;
+      --settle)  settle="${2:-0.35}"; shift 2 ;;
+      -j|--json) json=true; shift ;;
+      -h|--help)
+        echo "Usage: oma-use bg wait (--name QUERY [--role ROLE] | --title QUERY | --idle) [--window QUERY] [--timeout 10] [--json]" >&2
+        exit 0 ;;
+      *) echo "Unknown option: $1" >&2; exit 1 ;;
+    esac
+  done
+
+  if [[ -n $title ]]; then
+    local deadline hit=""
+    deadline=$(( $(date +%s) + timeout ))
+    while true; do
+      hit=$(bg_windows_json | jq -c --arg q "$title" 'first(.[] | select((.title // "") | test($q; "i"))) // empty')
+      if [[ -n $hit ]]; then
+        if [[ $json == true ]]; then
+          printf '%s\n' "$hit"
+        else
+          jq -r '"matched window \(.id)  \"\(.title)\"  (\(.app_id))"' <<<"$hit"
+        fi
+        return 0
+      fi
+      (( $(date +%s) >= deadline )) && { echo "oma-use bg wait: timed out after ${timeout}s waiting for title '$title'" >&2; exit 1; }
+      sleep 0.12
+    done
+  fi
+
+  if [[ $idle == true ]]; then
+    local deadline prev="" cur="" tmpf
+    deadline=$(( $(date +%s) + timeout ))
+    tmpf=$(mktemp --suffix=.ppm -p "${TMPDIR:-/tmp}" oma-bg-idle-XXXXXX)
+    while true; do
+      XDG_RUNTIME_DIR="$BG_RT_DIR" WAYLAND_DISPLAY="$BG_WAYLAND_DISPLAY" grim -t ppm -s 0.25 -o HEADLESS-1 "$tmpf" 2>/dev/null || true
+      cur=$(sha256sum "$tmpf" 2>/dev/null | awk '{print $1}')
+      if [[ -n $prev && -n $cur && $cur == "$prev" ]]; then
+        rm -f "$tmpf"
+        [[ $json == true ]] && echo '{"idle": true}' || echo "idle"
+        return 0
+      fi
+      prev="$cur"
+      if (( $(date +%s) >= deadline )); then
+        rm -f "$tmpf"
+        echo "oma-use bg wait: timed out after ${timeout}s waiting for frame to settle" >&2
+        exit 1
+      fi
+      sleep "$settle"
+    done
+  fi
+
+  if [[ -n $name || -n $role ]]; then
+    local args=(wait --swaysock "$BG_SWAYSOCK" --save-refs "$BG_REFS_FILE" --timeout "$timeout")
+    [[ -n $name ]] && args+=(--name "$name")
+    [[ -n $role ]] && args+=(--role "$role")
+    [[ -n $win_q ]] && args+=(--window "$win_q")
+    local res
+    res=$(bg_run_a11y "${args[@]}")
+    if [[ $json == true ]]; then
+      printf '%s\n' "$res"
+    else
+      jq -r '"matched [\(.ref)] \(.role) \"\(.name)\" at (\(.cx), \(.cy))"' <<<"$res"
+    fi
+    return 0
+  fi
+
+  echo "Usage: oma-use bg wait (--name QUERY [--role ROLE] | --title QUERY | --idle) [--timeout 10]" >&2
+  exit 1
+}
+
+cmd_peek() {
+  local sub="${1:-start}"
+  shift || true
+  case "$sub" in
+    start)
+      load_bg_env
+      local size="480x360"
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          --size)   size="${2:-480x360}"; shift 2 ;;
+          --size=*) size="${1#*=}"; shift ;;
+          -h|--help) echo "Usage: oma-use bg peek [start|stop|status] [--size 480x360]" >&2; exit 0 ;;
+          *) echo "Unknown option: $1" >&2; exit 1 ;;
+        esac
+      done
+      [[ $size =~ ^([0-9]+)x([0-9]+)$ ]] || { echo "Invalid --size: $size (expected WxH)" >&2; exit 1; }
+      local pw="${BASH_REMATCH[1]}" ph="${BASH_REMATCH[2]}"
+      command -v wf-recorder >/dev/null 2>&1 || { echo "oma-use bg peek: wf-recorder is required" >&2; exit 1; }
+      local viewer=""
+      if command -v mpv >/dev/null 2>&1; then
+        viewer="mpv"
+      elif command -v ffplay >/dev/null 2>&1; then
+        viewer="ffplay"
+      else
+        echo "oma-use bg peek: mpv or ffplay is required" >&2
+        exit 1
+      fi
+      local live_rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+      local live_wd="${WAYLAND_DISPLAY:-wayland-1}"
+      local title="oma-use bg peek (${BG_SESSION})"
+
+      systemctl --user stop "$BG_PEEK_UNIT" 2>/dev/null || true
+      systemctl --user reset-failed "$BG_PEEK_UNIT" 2>/dev/null || true
+
+      local peek_script="$BG_STATE_DIR/peek.sh"
+      if [[ $viewer == "mpv" ]]; then
+        cat >"$peek_script" <<PEEK
+#!/bin/bash
+set -euo pipefail
+XDG_RUNTIME_DIR=$(printf '%q' "$BG_RT_DIR") WAYLAND_DISPLAY=$(printf '%q' "$BG_WAYLAND_DISPLAY") \
+  wf-recorder -o HEADLESS-1 --muxer=matroska --codec=libx264 -p preset=ultrafast -p tune=zerolatency -f /dev/stdout 2>/dev/null | \
+  XDG_RUNTIME_DIR=$(printf '%q' "$live_rt") WAYLAND_DISPLAY=$(printf '%q' "$live_wd") \
+  mpv --profile=low-latency --no-cache --untimed --osc=no --really-quiet \
+    --autofit=${pw}x${ph} --title=$(printf '%q' "$title") -
+PEEK
+      else
+        cat >"$peek_script" <<PEEK
+#!/bin/bash
+set -euo pipefail
+XDG_RUNTIME_DIR=$(printf '%q' "$BG_RT_DIR") WAYLAND_DISPLAY=$(printf '%q' "$BG_WAYLAND_DISPLAY") \
+  wf-recorder -o HEADLESS-1 --muxer=matroska --codec=libx264 -p preset=ultrafast -p tune=zerolatency -f /dev/stdout 2>/dev/null | \
+  XDG_RUNTIME_DIR=$(printf '%q' "$live_rt") WAYLAND_DISPLAY=$(printf '%q' "$live_wd") \
+  ffplay -loglevel quiet -fflags nobuffer -flags low_delay -framedrop \
+    -x ${pw} -y ${ph} -window_title $(printf '%q' "$title") -
+PEEK
+      fi
+      chmod +x "$peek_script"
+      systemd-run --user --quiet --unit="$BG_PEEK_UNIT" -- "$peek_script"
+      echo "peeking  session:${BG_SESSION}  viewer:${viewer}  size:${size}" ;;
+    stop)
+      systemctl --user stop "$BG_PEEK_UNIT" 2>/dev/null || true
+      systemctl --user reset-failed "$BG_PEEK_UNIT" 2>/dev/null || true
+      echo "stopped" ;;
+    status)
+      if systemctl --user is-active --quiet "$BG_PEEK_UNIT" 2>/dev/null; then
+        echo "peeking"
+      else
+        echo "idle"; exit 1
+      fi ;;
+    -h|--help)
+      echo "Usage: oma-use bg peek [start|stop|status] [--size 480x360]" >&2 ;;
+    *)
+      echo "Usage: oma-use bg peek [start|stop|status] [--size 480x360]" >&2; exit 1 ;;
+  esac
+}
+
 cmd_live_fingerprint() {
   local win cur ws
   win=$(hyprctl activewindow -j 2>/dev/null | jq -r '.address // ""' || true)
@@ -1123,6 +1397,7 @@ case "$sub" in
   start)             cmd_start "$@" ;;
   stop)              cmd_stop "$@" ;;
   status)            cmd_status "$@" ;;
+  sessions)          cmd_sessions "$@" ;;
   env)               cmd_env "$@" ;;
   run)               cmd_run "$@" ;;
   windows|ls)        cmd_windows "$@" ;;
@@ -1140,6 +1415,8 @@ case "$sub" in
     fi ;;
   pmove|cursor-move) cmd_move "$@" ;;
   tree|a11y)         cmd_tree "$@" ;;
+  read|text)         cmd_read "$@" ;;
+  wait)              cmd_wait "$@" ;;
   click)             cmd_click "$@" ;;
   scroll)            cmd_scroll "$@" ;;
   drag)              cmd_drag "$@" ;;
@@ -1148,6 +1425,7 @@ case "$sub" in
   clip|clipboard)    cmd_clip "$@" ;;
   shot|screenshot)   cmd_shot "$@" ;;
   record|rec)        cmd_record "$@" ;;
+  peek)              cmd_peek "$@" ;;
   live-fingerprint)  cmd_live_fingerprint "$@" ;;
   *) echo "oma-use bg: unknown command '$sub' (run 'oma-use bg --help')" >&2; exit 1 ;;
 esac

@@ -37,10 +37,12 @@ Installs into `~/.local/bin/`, `~/.local/lib/oma-use/`, and `~/.agents/skills/om
 Your agent gets its own seat — **your physical cursor never moves, your keyboard focus never shifts, your clipboard stays untouched, and browsers never hijack your open tabs**:
 
 ```bash
-# Start a hidden 1920x1080 Wayland display (GPU gles2 with pixman fallback)
+# Start a hidden 1920x1080 Wayland display (use --session <name> for parallel agents!)
 oma-use bg start --size 1920x1080
+oma-use bg --session agent2 start --size 1280x720
+oma-use bg sessions
 
-# Launch any GUI app, TUI, or browser (Chromium/Brave auto-get an isolated profile)
+# Launch any GUI app, TUI, or browser (Chromium/Firefox auto-get isolated profiles + AT-SPI2)
 oma-use bg run --wait -- foot -e btop
 oma-use bg run --wait -- chromium https://omarchy.org
 
@@ -49,13 +51,19 @@ oma-use bg batch "swap 5 6" "resize 240 0 5" "layout splitv 6"
 oma-use bg float toggle 5
 oma-use bg fullscreen toggle 5
 
-# Semantic in-window UI targeting (isolated AT-SPI2 + Set-of-Mark — zero pixel guessing)
+# Semantic in-window targeting, reading & deterministic waits (zero pixel guessing, zero sleeps)
 oma-use bg tree                                # list clickable/editable elements [1..N] with global screen coords
+oma-use bg read                                # dump visible text via AT-SPI2 (~40ms; --ocr fallback via tesseract)
+oma-use bg wait --name "Manual" --timeout 10   # wait until UI element appears (or --title Q / --idle)
 oma-use bg shot --som --out /tmp/som.png       # screenshot with numbered emerald [1..N] boxes + ref table
-oma-use bg shot --grid 200 --out /tmp/grid.png # crisp pixel coordinate ruler overlay for canvas/custom UIs
+oma-use bg shot --grid 200 --out /tmp/grid.png # crisp pixel coordinate ruler overlay (PIL or stock magick)
 oma-use bg click --ref 4                       # click element [4] directly from tree / --som
 oma-use bg click --name "Get Omarchy"          # resolve & click by accessible name (optional --role button)
 oma-use bg type --name "Search" --clear --enter "hyprland"
+
+# Live floating PiP preview of the hidden display (watch a background agent live!)
+oma-use bg peek start --size 480x360
+oma-use bg peek stop
 
 # Agent's OWN cursor (zwlr_virtual_pointer_v1 — never touches your physical pointer)
 oma-use bg move 640 400

@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-OMA_USE_VERSION="0.2.0"
+OMA_USE_VERSION="0.3.0"
 
 # Resolve script directory (follows symlinks)
 SCRIPT_PATH="${BASH_SOURCE[0]}"
@@ -1030,13 +1030,18 @@ cmd_doctor() {
     fi
   fi
 
-  local tools=(hyprctl jq grim wf-recorder wtype wl-copy wl-paste systemd-run omarchy ffprobe sway python3)
+  local tools=(hyprctl jq grim wf-recorder wtype wl-copy wl-paste systemd-run omarchy ffprobe magick mpv sway python3 tesseract)
   local rows=()
   local t p
   for t in "${tools[@]}"; do
     p=$(command -v "$t" 2>/dev/null || true)
     rows+=("$(jq -n --arg name "$t" --arg path "$p" '{name: $name, present: ($path != ""), path: $path}')")
   done
+  local pil_ok=false
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import PIL" >/dev/null 2>&1; then
+    pil_ok=true
+  fi
+  rows+=("$(jq -n --argjson ok "$pil_ok" '{name: "python-pillow", present: $ok, path: (if $ok then "PIL" else "" end)}')")
   local atspi_reg=""
   for p in /usr/lib/at-spi2-registryd /usr/libexec/at-spi2-registryd; do
     [[ -x $p ]] && { atspi_reg="$p"; break; }
