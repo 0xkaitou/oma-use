@@ -293,4 +293,34 @@ python3 -m py_compile "$REPO_DIR/lib/oma-use-layout.py"
 python3 -m unittest discover -s "$REPO_DIR/test" -p "test_*.py" -v
 (( ++PASS ))
 
+echo "=== 8. Test live-launch guard & bg browser SingletonSocket wrapper ==="
+set +e
+guard_err=$(OMA_USE_NO_LIVE_LAUNCH=1 "$REPO_DIR/bin/oma-use" launch --url https://example.com 2>&1)
+guard_rc=$?
+set -e
+assert_eq "launch.blocked.rc" "$guard_rc" "126"
+grep -q "oma-use bg" <<<"$guard_err" || { echo "FAIL: expected oma-use bg hint in guard_err: $guard_err" >&2; exit 1; }
+(( ++PASS ))
+
+BG_WRAP_DIR="$TMP/bg-wrap"
+mkdir -p "$BG_WRAP_DIR/real" "$BG_WRAP_DIR/state/bin"
+cat >"$BG_WRAP_DIR/real/brave" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@"
+EOF
+chmod +x "$BG_WRAP_DIR/real/brave"
+(
+  export BG_STATE_DIR="$BG_WRAP_DIR/state"
+  # shellcheck disable=SC1090
+  source <(awk '/^bg_ensure_browser_shims\(\)/{f=1} f && /^cmd_run\(\)/{exit} f{print}' "$REPO_DIR/bin/oma-use-bg")
+  bg_ensure_browser_shims
+)
+wrap_out1=$(HOME="$TMP/fakehome" OMA_USE_BG_STATE_DIR="$BG_WRAP_DIR/state" OMA_USE_BG_CHROME_PROFILE="$BG_WRAP_DIR/state/chromium-profile" \
+  PATH="$BG_WRAP_DIR/state/bin:$BG_WRAP_DIR/real:$PATH" brave https://example.com)
+grep -q -- "--user-data-dir=$BG_WRAP_DIR/state/chromium-profile" <<<"$wrap_out1" || { echo "FAIL: wrapper did not inject isolated profile: $wrap_out1" >&2; exit 1; }
+wrap_out2=$(HOME="$TMP/fakehome" OMA_USE_BG_STATE_DIR="$BG_WRAP_DIR/state" OMA_USE_BG_CHROME_PROFILE="$BG_WRAP_DIR/state/chromium-profile" \
+  PATH="$BG_WRAP_DIR/state/bin:$BG_WRAP_DIR/real:$PATH" brave "--user-data-dir=$TMP/fakehome/.config/BraveSoftware/Brave-Browser" https://example.com)
+grep -q -- "--user-data-dir=$BG_WRAP_DIR/state/chromium-profile" <<<"$wrap_out2" || { echo "FAIL: wrapper did not rewrite live profile: $wrap_out2" >&2; exit 1; }
+(( ++PASS ))
+
 echo "ALL TESTS PASSED ($PASS assertions)"

@@ -652,6 +652,11 @@ EOF
   done
   [[ -n $target ]] || { echo "Usage: oma-use launch [--url|--tui|--app] [--wait] <target>" >&2; exit 1; }
 
+  if [[ ${OMA_USE_NO_LIVE_LAUNCH:-0} == "1" && ${OMA_ALLOW_LIVE_DISPLAY:-0} != "1" ]]; then
+    echo "oma-use launch: blocked while OMA_USE_NO_LIVE_LAUNCH=1 (use 'oma-use bg start && oma-use bg run -- ...' for the isolated hidden display, or set OMA_ALLOW_LIVE_DISPLAY=1 when explicitly requested)." >&2
+    exit 126
+  fi
+
   local before_addrs=""
   if [[ $wait_win == true ]]; then
     before_addrs=$(hyprctl clients -j | jq -r '.[].address')
