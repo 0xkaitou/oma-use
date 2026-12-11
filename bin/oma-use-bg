@@ -138,9 +138,9 @@ cmd_start() {
   systemctl --user stop "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
   systemctl --user reset-failed "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
 
-  rm -rf "$BG_RT_DIR"
   mkdir -p "$BG_STATE_DIR/logs" "$BG_RT_DIR" "$BG_CHROME_PROFILE"
   chmod 700 "$BG_RT_DIR"
+  rm -f "$BG_RT_DIR"/wayland-* "$BG_RT_DIR"/sway-ipc.*.sock
 
   local cfg="$BG_STATE_DIR/sway.conf"
   cat >"$cfg" <<EOF
@@ -239,8 +239,12 @@ EOF
 cmd_stop() {
   systemctl --user stop "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
   systemctl --user reset-failed "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT" 2>/dev/null || true
-  rm -f "$BG_ENV_FILE" "$BG_REC_STATE"
-  rm -rf "$BG_RT_DIR"
+  rm -f "$BG_ENV_FILE" "$BG_REC_STATE" "$BG_RT_DIR"/wayland-* "$BG_RT_DIR"/sway-ipc.*.sock 2>/dev/null || true
+  if command -v fusermount3 >/dev/null 2>&1; then
+    fusermount3 -uz "$BG_RT_DIR/doc" 2>/dev/null || true
+    fusermount3 -uz "$BG_RT_DIR/gvfs" 2>/dev/null || true
+  fi
+  rm -rf "$BG_RT_DIR" 2>/dev/null || true
   echo "stopped"
 }
 
