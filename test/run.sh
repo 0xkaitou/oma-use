@@ -290,7 +290,7 @@ fi
 
 echo "=== 7. Test oma-use layout save/restore/auto & shutdown-storm guard ==="
 python3 -m py_compile "$REPO_DIR/lib/oma-use-layout.py"
-python3 -m unittest -v "$REPO_DIR/test/test_layout.py"
+python3 -m unittest discover -s "$REPO_DIR/test" -p "test_*.py" -v
 (( ++PASS ))
 
 echo "ALL TESTS PASSED ($PASS assertions)"
