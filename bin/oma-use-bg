@@ -71,6 +71,7 @@ fi
 BG_ENV_FILE="$BG_STATE_DIR/env"
 BG_REC_STATE="$BG_STATE_DIR/record.json"
 BG_REFS_FILE="$BG_STATE_DIR/refs.json"
+BG_STATUS_FILE="$BG_BASE_STATE_DIR/status.json"
 BG_CHROME_PROFILE="$BG_STATE_DIR/chromium-profile"
 
 usage() {
@@ -146,6 +147,44 @@ load_bg_env() {
   fi
   # shellcheck disable=SC1090
   source "$BG_ENV_FILE"
+}
+
+bg_write_status_file() {
+  mkdir -p "$BG_BASE_STATE_DIR" 2>/dev/null || return 0
+  local rows=() name envf pair sname ef
+  local pairs=("default:$BG_BASE_STATE_DIR/env")
+  if [[ -d "$BG_BASE_STATE_DIR/sessions" ]]; then
+    for envf in "$BG_BASE_STATE_DIR"/sessions/*/env; do
+      [[ -r $envf ]] || continue
+      name=$(basename "$(dirname "$envf")")
+      pairs+=("${name}:${envf}")
+    done
+  fi
+  for pair in "${pairs[@]}"; do
+    sname="${pair%%:*}"
+    ef="${pair#*:}"
+    [[ -r $ef ]] || continue
+    local s_sock="" s_ren=""
+    s_sock=$(awk -F= '/^BG_SWAYSOCK=/{print $2}' "$ef" 2>/dev/null | tr -d "'\"")
+    s_ren=$(awk -F= '/^BG_RENDERER=/{print $2}' "$ef" 2>/dev/null | tr -d "'\"")
+    if [[ -n $s_sock && -S $s_sock ]] && SWAYSOCK="$s_sock" swaymsg -t get_outputs >/dev/null 2>&1; then
+      local dims w h tree wins titles
+      dims=$(SWAYSOCK="$s_sock" swaymsg -t get_outputs 2>/dev/null | jq -r '.[0].current_mode | "\(.width) \(.height)"' || echo "1920 1080")
+      read -r w h <<<"${dims:-1920 1080}"
+      tree=$(SWAYSOCK="$s_sock" swaymsg -t get_tree 2>/dev/null || echo '{}')
+      wins=$(jq '[.. | objects | select((.type == "con" or .type == "floating_con") and .pid != null)] | length' <<<"$tree" 2>/dev/null || echo 0)
+      titles=$(jq -c '[.. | objects | select((.type == "con" or .type == "floating_con") and .pid != null) | ((.name // .app_id // "window") | .[0:64])][:5]' <<<"$tree" 2>/dev/null || echo '[]')
+      rows+=("$(jq -n --arg session "$sname" --argjson width "${w:-1920}" --argjson height "${h:-1080}" --argjson windows "${wins:-0}" --arg renderer "${s_ren:-gles2}" --argjson titles "$titles" \
+        '{session: $session, width: $width, height: $height, windows: $windows, renderer: $renderer, titles: $titles}')")
+    fi
+  done
+  local sessions_json="[]"
+  if (( ${#rows[@]} > 0 )); then
+    sessions_json=$(printf '%s\n' "${rows[@]}" | jq -s '.')
+  fi
+  local tmp="${BG_STATUS_FILE}.$$.tmp"
+  jq -n --argjson sessions "$sessions_json" --argjson updatedAt "$(date +%s)" \
+    '{active: (($sessions | length) > 0), totalWindows: ($sessions | map(.windows) | add // 0), sessions: $sessions, updatedAt: $updatedAt}' >"$tmp" 2>/dev/null && mv -f "$tmp" "$BG_STATUS_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
 }
 
 bg_dims() {
@@ -313,6 +352,7 @@ EOF
     --setenv=WAYLAND_DISPLAY="$wdisp" \
     -- python3 "$POINTER_HELPER" keepalive
 
+  bg_write_status_file
   if [[ $json == true ]]; then cmd_status --json; else cmd_status; fi
 }
 
@@ -325,6 +365,7 @@ cmd_stop() {
     fusermount3 -uz "$BG_RT_DIR/gvfs" 2>/dev/null || true
   fi
   rm -rf "$BG_RT_DIR" 2>/dev/null || true
+  bg_write_status_file
   echo "stopped"
 }
 
@@ -552,6 +593,7 @@ cmd_run() {
       | first(.[] | select((.id as $id | $seen | index($id)) | not)) // empty
     ')
     if [[ -n $found ]]; then
+      bg_write_status_file
       if [[ $json == true ]]; then
         jq --arg unit "$unit" --arg log "$log" '. + {unit: $unit, log: $log}' <<<"$found"
       else
@@ -597,6 +639,8 @@ cmd_close() {
   else
     SWAYSOCK="$BG_SWAYSOCK" swaymsg "kill" >/dev/null
   fi
+  sleep 0.1
+  bg_write_status_file
 }
 
 cmd_clean() {
@@ -612,6 +656,7 @@ cmd_clean() {
     [[ $count == "0" ]] && break
     sleep 0.05
   done
+  bg_write_status_file
   echo "cleaned"
 }
 
@@ -763,6 +808,7 @@ cmd_batch() {
   done
   [[ -n $joined ]] || exit 0
   bg_sway_exec "$joined"
+  bg_write_status_file
 }
 
 cmd_single_op() {

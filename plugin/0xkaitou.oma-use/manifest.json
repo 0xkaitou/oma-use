@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "0xkaitou.oma-use",
+  "name": "oma-use Hidden Display",
+  "version": "0.4.0",
+  "author": "0xkaitou",
+  "description": "Bar indicator and live hover-peek preview for oma-use bg hidden agent displays",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "oma-use Hidden Display",
+    "description": "Shows active oma-use bg sessions with a live hover-peek preview",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

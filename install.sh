@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # Zero-sudo user-space installer for oma-use (Omarchy Linux / Hyprland)
 # Usage:
-#   ./install.sh [--with-deps]
+#   ./install.sh [--with-deps] [--no-plugin]
 #   curl -fsSL https://raw.githubusercontent.com/0xkaitou/oma-use/main/install.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/0xkaitou/oma-use/main/install.sh | bash -s -- --with-deps
 
 set -euo pipefail
 
 WITH_DEPS=false
+WITH_PLUGIN=true
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --with-deps) WITH_DEPS=true; shift ;;
+    --no-plugin) WITH_PLUGIN=false; shift ;;
     -h|--help)
-      echo "Usage: install.sh [--with-deps]" >&2
+      echo "Usage: install.sh [--with-deps] [--no-plugin]" >&2
       echo "  --with-deps  Also install missing optional Omarchy packages (e.g. sway for oma-use bg)" >&2
+      echo "  --no-plugin  Skip installing the Omarchy top-bar hover-peek plugin" >&2
       exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
@@ -66,6 +69,25 @@ for harness_skills in \
     linked+=("$harness_skills/oma-use")
   fi
 done
+
+# Seed status.json so the bar plugin's FileView watches it cleanly from boot (zero polling)
+BG_STATE_DIR="${OMA_USE_BG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/oma-use/bg}"
+mkdir -p "$BG_STATE_DIR"
+if [[ ! -f "$BG_STATE_DIR/status.json" ]]; then
+  printf '{"active":false,"totalWindows":0,"sessions":[],"updatedAt":0}\n' >"$BG_STATE_DIR/status.json"
+fi
+
+# Install native Omarchy shell bar plugin (copied, never symlinked — per omarchy plugin validate)
+PLUGIN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/0xkaitou.oma-use"
+if [[ $WITH_PLUGIN == true && -d "$SRC_DIR/plugin/0xkaitou.oma-use" ]]; then
+  rm -rf "$PLUGIN_DIR"
+  mkdir -p "$(dirname "$PLUGIN_DIR")"
+  cp -r "$SRC_DIR/plugin/0xkaitou.oma-use" "$PLUGIN_DIR"
+  echo "Installed Omarchy bar plugin into $PLUGIN_DIR"
+  if command -v omarchy >/dev/null 2>&1 && [[ -n ${WAYLAND_DISPLAY:-} ]]; then
+    omarchy bar put 0xkaitou.oma-use --section right >/dev/null 2>&1 || true
+  fi
+fi
 
 echo "Installed oma-use into $BIN_DIR"
 echo "Installed agent skill into $SKILL_DIR"

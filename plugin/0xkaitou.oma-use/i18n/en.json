@@ -1,0 +1,18 @@
+{
+  "title": "oma-use bg",
+  "live": "LIVE",
+  "tooltip": "oma-use hidden display active — hover to peek, click to pin",
+  "windows": {
+    "one": "%1 window",
+    "other": "%1 windows"
+  },
+  "sessions": {
+    "one": "%1 session",
+    "other": "%1 sessions"
+  },
+  "previewLoading": "Capturing live preview…",
+  "noWindows": "Empty hidden display",
+  "popOut": "Pop Out",
+  "clean": "Clean",
+  "stop": "Stop"
+}
