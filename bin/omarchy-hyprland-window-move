@@ -1,0 +1,148 @@
+#!/bin/bash
+
+# omarchy:summary=Move a tiled window in a direction or to a workspace
+# omarchy:args=<l|r|u|d|left|right|up|down|workspace:ID> [window-address] [--silent] [--focus]
+# omarchy:examples=omarchy hyprland window move left | omarchy hyprland window move l 0x55a1b2c3d4e0 | omarchy hyprland window move workspace:2 0x55a1b2c3d4e0 --silent
+
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: omarchy-hyprland-window-move <l|r|u|d|left|right|up|down|workspace:ID> [window-address] [--silent] [--focus]
+
+Move a tiled window into an adjacent split/column, or to another workspace.
+When a window address is given for a directional move, previous focus is restored atomically unless --focus is set.
+For workspace:ID moves, pass --silent to move the window without switching workspaces.
+EOF
+}
+
+hypr_batch() {
+  local joined="" cmd out line total=0 ok_count=0
+  for cmd in "$@"; do
+    joined+="${joined:+ ; }dispatch $cmd"
+  done
+  out=$(hyprctl --batch "$joined" 2>/dev/null) || return 1
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    (( ++total ))
+    [[ $line == "ok" ]] && (( ++ok_count ))
+  done <<<"$out"
+  if (( total == $# && ok_count == $# )); then
+    return 0
+  elif (( ok_count == 0 )); then
+    return 1
+  fi
+  return 2
+}
+
+dest=""
+target=""
+silent=false
+keep_focus=false
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --silent)
+      silent=true
+      shift
+      ;;
+    --focus)
+      keep_focus=true
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "Unknown option: $1" >&2
+      usage
+      exit 1
+      ;;
+    *)
+      if [[ -z $dest ]]; then
+        dest="$1"
+      elif [[ -z $target ]]; then
+        target="$1"
+      else
+        usage
+        exit 1
+      fi
+      shift
+      ;;
+  esac
+done
+
+[[ -n $dest ]] || { usage; exit 1; }
+
+validate_addr() {
+  local addr="${1#address:}"
+  if [[ ! $addr =~ ^0x[0-9a-fA-F]+$ ]]; then
+    echo "Invalid window address: $1" >&2
+    exit 1
+  fi
+  if ! hyprctl clients -j | jq -e --arg a "$addr" 'any(.[]; .address == $a)' >/dev/null; then
+    echo "Window not found: $addr" >&2
+    exit 1
+  fi
+  printf '%s' "$addr"
+}
+
+lua_cmds=()
+legacy_cmds=()
+
+if [[ $dest == workspace:* ]]; then
+  ws="${dest#workspace:}"
+  [[ -n $ws && $ws =~ ^[a-zA-Z0-9:_+-]+$ ]] || { echo "Invalid workspace: $dest" >&2; exit 1; }
+  follow="true"
+  legacy_disp="movetoworkspace"
+  if [[ $silent == true ]]; then
+    follow="false"
+    legacy_disp="movetoworkspacesilent"
+  fi
+  if [[ -n $target ]]; then
+    addr=$(validate_addr "$target")
+    lua_cmds+=("hl.dsp.window.move({ workspace = \"$ws\", follow = $follow, window = \"address:$addr\" })")
+    legacy_cmds+=("$legacy_disp $ws,address:$addr")
+  else
+    lua_cmds+=("hl.dsp.window.move({ workspace = \"$ws\", follow = $follow })")
+    legacy_cmds+=("$legacy_disp $ws")
+  fi
+else
+  case "$dest" in
+    l|left)  dir="l" ;;
+    r|right) dir="r" ;;
+    u|up)    dir="u" ;;
+    d|down)  dir="d" ;;
+    *)
+      echo "Invalid destination: $dest (expected l|r|u|d|left|right|up|down or workspace:ID)" >&2
+      exit 1
+      ;;
+  esac
+
+  if [[ -n $target ]]; then
+    addr=$(validate_addr "$target")
+    prev_addr=$(hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' || true)
+    if [[ $prev_addr != "$addr" ]]; then
+      lua_cmds+=("hl.dsp.focus({ window = \"address:$addr\" })")
+      legacy_cmds+=("focuswindow address:$addr")
+    fi
+    lua_cmds+=("hl.dsp.window.move({ direction = \"$dir\" })")
+    legacy_cmds+=("movewindow $dir")
+    if [[ $keep_focus == false && -n $prev_addr && $prev_addr != "$addr" ]]; then
+      lua_cmds+=("hl.dsp.focus({ window = \"address:$prev_addr\" })")
+      legacy_cmds+=("focuswindow address:$prev_addr")
+    fi
+  else
+    lua_cmds+=("hl.dsp.window.move({ direction = \"$dir\" })")
+    legacy_cmds+=("movewindow $dir")
+  fi
+fi
+
+status=0
+hypr_batch "${lua_cmds[@]}" || status=$?
+if (( status == 1 )); then
+  hypr_batch "${legacy_cmds[@]}"
+elif (( status != 0 )); then
+  exit 1
+fi

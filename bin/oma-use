@@ -1,0 +1,942 @@
+#!/bin/bash
+# oma-use — Fast, zero-dependency Computer Use CLI for Omarchy Linux (Hyprland + Wayland)
+# MIT License — https://github.com/0xkaitou/oma-use
+
+set -euo pipefail
+
+OMA_USE_VERSION="0.1.0"
+
+# Resolve script directory (follows symlinks)
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+while [[ -L $SCRIPT_PATH ]]; do
+  LINK_DIR=$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)
+  SCRIPT_PATH=$(readlink "$SCRIPT_PATH")
+  [[ $SCRIPT_PATH != /* ]] && SCRIPT_PATH="$LINK_DIR/$SCRIPT_PATH"
+done
+OMA_USE_BIN_DIR=$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)
+
+# Locate shared Hyprland helper library (repo checkout or user install)
+OMA_USE_LIB=""
+for candidate in \
+  "$OMA_USE_BIN_DIR/../lib/oma-use-hypr.sh" \
+  "$OMA_USE_BIN_DIR/../lib/oma-use/oma-use-hypr.sh" \
+  "${XDG_DATA_HOME:-$HOME/.local/share}/oma-use/oma-use-hypr.sh"; do
+  if [[ -r $candidate ]]; then
+    OMA_USE_LIB="$candidate"
+    break
+  fi
+done
+[[ -n $OMA_USE_LIB ]] || { echo "oma-use: missing oma-use-hypr.sh library" >&2; exit 1; }
+# shellcheck source=../lib/oma-use-hypr.sh
+source "$OMA_USE_LIB"
+
+helper_bin() {
+  local name="$1"
+  if [[ -x "$OMA_USE_BIN_DIR/$name" ]]; then
+    printf '%s' "$OMA_USE_BIN_DIR/$name"
+  elif command -v "$name" >/dev/null 2>&1; then
+    command -v "$name"
+  else
+    echo "oma-use: missing helper binary: $name" >&2
+    return 1
+  fi
+}
+
+usage() {
+  cat <<'EOF'
+oma-use — Fast, zero-dependency Computer Use CLI for Omarchy (Hyprland + Wayland)
+
+Usage:
+  oma-use <command> [args...]
+
+Observe:
+  state [--workspace ID|active] [--json]         1-call full desktop snapshot (monitors, workspace, windows+proc, layout, recording, cursor)
+  windows|ls [--workspace ID|active] [--proc] [--json]
+                                                 List windows sorted by workspace and position
+  shot [--monitor NAME|--window ADDR|--region X,Y,W,H] [--scale W] [--out FILE] [--json]
+                                                 Non-interactive Wayland screenshot (grim)
+
+Window & Tiling (Hyprland 0.57+ Lua & legacy compatible, zero focus theft):
+  batch [--no-restore] <op>...                   Run multiple tiling ops in ONE atomic compositor frame (~20ms)
+  window|win <focus|split|move|swap|resize|float|fullscreen|close> ...
+                                                 Single-window control
+  workspace|ws <list|focus|layout|move-monitor> ...
+                                                 Workspace inspection and switching
+
+Capture & Apps:
+  record <start|stop|status> ...                 Agent-safe persistent screen recording (survives across tool calls)
+  launch <target> [--url|--tui|--app] [--wait] [--timeout SEC] [--json]
+                                                 Launch app/URL/TUI and optionally wait for its window address
+
+Input, Clipboard & Discovery:
+  key <combo> [--window ADDR]                    Send key chord (e.g. ctrl+r, alt+t, Return) via Hyprland/wtype
+  type <text> [--window ADDR]                    Type text via native Wayland wtype
+  cursor [pos|move X Y]                          Read or move cursor coordinates
+  clip <get|set> [text]                          Wayland clipboard helper (wl-paste / wl-copy)
+  find <query> [--json]                          Search live omarchy commands & Hyprland Lua bindings
+  doctor [--json]                                Check stock Omarchy/Wayland capabilities and Hyprland mode
+  version                                        Show version
+
+Run `oma-use <command> --help` for details on any command.
+EOF
+}
+
+# ---------- state ----------
+cmd_state() {
+  local workspace="active" json=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -w|--workspace) workspace="${2:-}"; shift 2 ;;
+      --workspace=*)  workspace="${1#*=}"; shift ;;
+      -j|--json)      json=true; shift ;;
+      -h|--help)
+        echo "Usage: oma-use state [--workspace ID|active] [--json]" >&2
+        exit 0 ;;
+      *) echo "Unknown option: $1" >&2; exit 1 ;;
+    esac
+  done
+
+  local monitors active_ws active_win cursor layout rec_state="idle" windows_json
+  monitors=$(hyprctl monitors -j)
+  active_ws=$(hyprctl activeworkspace -j)
+  active_win=$(hyprctl activewindow -j 2>/dev/null || echo '{}')
+  cursor=$(hyprctl cursorpos -j 2>/dev/null || echo '{"x":0,"y":0}')
+  layout=$(hyprctl getoption general:layout -j 2>/dev/null | jq -r '.str // "dwindle"' || echo "dwindle")
+
+  if cmd_record_is_active; then
+    rec_state="recording"
+  fi
+
+  local list_bin
+  list_bin=$(helper_bin omarchy-hyprland-window-list)
+  windows_json=$("$list_bin" --workspace "$workspace" --proc --json)
+
+  if [[ $json == true ]]; then
+    jq -n \
+      --argjson monitors "$monitors" \
+      --argjson activeWorkspace "$active_ws" \
+      --argjson activeWindow "$active_win" \
+      --argjson cursor "$cursor" \
+      --arg layout "$layout" \
+      --arg recording "$rec_state" \
+      --argjson windows "$windows_json" \
+      '{
+        monitors: ($monitors | map({name, width, height, scale, focused, activeWorkspace: .activeWorkspace.id})),
+        activeWorkspace: {id: $activeWorkspace.id, name: $activeWorkspace.name, monitor: $activeWorkspace.monitor, windows: $activeWorkspace.windows},
+        activeWindow: ($activeWindow.address // null),
+        layout: $layout,
+        recording: ($recording == "recording"),
+        cursor: $cursor,
+        windows: $windows
+      }'
+  else
+    jq -r 'map("\(.name) \(.width)x\(.height)@\(if .scale then (.scale|tostring) else "1" end) ws:\(.activeWorkspace.id)\(if .focused then "*" else "" end)") | "MONITORS   " + join(" | ")' <<<"$monitors"
+    local ws_id win_cnt cx cy
+    ws_id=$(jq -r '.id // "?"' <<<"$active_ws")
+    win_cnt=$(jq 'length' <<<"$windows_json")
+    cx=$(jq -r '.x // 0' <<<"$cursor")
+    cy=$(jq -r '.y // 0' <<<"$cursor")
+    printf 'WORKSPACE  ws:%s  layout:%s  windows:%s  recording:%s  cursor:%s,%s\n' "$ws_id" "$layout" "$win_cnt" "$rec_state" "$cx" "$cy"
+    "$list_bin" --workspace "$workspace" --proc
+  fi
+}
+
+# ---------- window ----------
+cmd_window() {
+  local sub="${1:-}"
+  case "$sub" in
+    ""|-h|--help)
+      cat >&2 <<'EOF'
+Usage: oma-use window <action> [args...]
+
+Actions:
+  list [--workspace ID|active] [--proc] [--json]
+  focus <address|l|r|u|d|left|right|up|down>
+  split [address] [--focus]
+  move <dir|workspace:ID> [address] [--silent] [--focus]
+  swap <dir> [address] [--focus]
+  resize <dx> <dy> [address] [--focus]
+  float <on|off|toggle> [address]
+  fullscreen [full|maximize|toggle] [address]
+  close [address]
+EOF
+      [[ -n $sub ]] && exit 0 || exit 1 ;;
+  esac
+  shift
+
+  case "$sub" in
+    list|ls)    exec "$(helper_bin omarchy-hyprland-window-list)" "$@" ;;
+    focus)      exec "$(helper_bin omarchy-hyprland-window-focus)" "$@" ;;
+    split)      exec "$(helper_bin omarchy-hyprland-window-split)" "$@" ;;
+    move)       exec "$(helper_bin omarchy-hyprland-window-move)" "$@" ;;
+    swap)       exec "$(helper_bin omarchy-hyprland-window-swap)" "$@" ;;
+    resize)     exec "$(helper_bin omarchy-hyprland-window-resize)" "$@" ;;
+    float)
+      local mode="${1:-toggle}" target="${2:-}"
+      case "$mode" in
+        -h|--help) echo "Usage: oma-use window float <on|off|toggle> [address]" >&2; exit 0 ;;
+        on|off|toggle) ;;
+        *) echo "Invalid float mode: $mode (expected on|off|toggle)" >&2; exit 1 ;;
+      esac
+      local legacy="togglefloating"
+      [[ $mode == "on" ]] && legacy="setfloating"
+      [[ $mode == "off" ]] && legacy="settiled"
+      if [[ -n $target ]]; then
+        local addr
+        addr=$(oma_validate_addr "$target")
+        oma_hypr_dispatch "hl.dsp.window.float({ action = \"$mode\", window = \"address:$addr\" })" "$legacy" "address:$addr"
+      else
+        oma_hypr_dispatch "hl.dsp.window.float({ action = \"$mode\" })" "$legacy"
+      fi ;;
+    fullscreen)
+      local mode="${1:-full}" target="${2:-}"
+      case "$mode" in
+        -h|--help) echo "Usage: oma-use window fullscreen [full|maximize|toggle] [address]" >&2; exit 0 ;;
+        full|toggle) mode="fullscreen"; local legacy_arg="0" ;;
+        maximize|maximized) mode="maximized"; local legacy_arg="1" ;;
+        *) echo "Invalid fullscreen mode: $mode (expected full|maximize|toggle)" >&2; exit 1 ;;
+      esac
+      if [[ -n $target ]]; then
+        local addr
+        addr=$(oma_validate_addr "$target")
+        oma_hypr_dispatch "hl.dsp.window.fullscreen({ mode = \"$mode\", action = \"toggle\", window = \"address:$addr\" })" fullscreenstate "$legacy_arg" "address:$addr"
+      else
+        oma_hypr_dispatch "hl.dsp.window.fullscreen({ mode = \"$mode\", action = \"toggle\" })" fullscreen "$legacy_arg"
+      fi ;;
+    close)
+      local target="${1:-}"
+      [[ $target == "-h" || $target == "--help" ]] && { echo "Usage: oma-use window close [address]" >&2; exit 0; }
+      if [[ -n $target ]]; then
+        local addr
+        addr=$(oma_validate_addr "$target")
+        oma_hypr_dispatch "hl.dsp.window.close({ window = \"address:$addr\" })" closewindow "address:$addr"
+      else
+        oma_hypr_dispatch "hl.dsp.window.close()" killactive
+      fi ;;
+    *)
+      echo "Unknown window action: $sub" >&2; exit 1 ;;
+  esac
+}
+
+# ---------- workspace ----------
+cmd_workspace() {
+  local sub="${1:-}"
+  case "$sub" in
+    ""|-h|--help)
+      cat >&2 <<'EOF'
+Usage: oma-use workspace <action> [args...]
+
+Actions:
+  list [--json]                             List workspaces with monitor and window count
+  focus <ID|next|prev|previous>             Switch active workspace
+  layout [current|dwindle|floating|scrolling|toggle]
+                                            Inspect or switch workspace layout
+  move-monitor <l|r|u|d|MONITOR>            Move active workspace to another monitor
+EOF
+      [[ -n $sub ]] && exit 0 || exit 1 ;;
+  esac
+  shift
+
+  case "$sub" in
+    list|ls)
+      local json=false
+      [[ ${1:-} == "-j" || ${1:-} == "--json" ]] && json=true
+      local active_id workspaces
+      active_id=$(hyprctl activeworkspace -j | jq -r '.id // -1')
+      workspaces=$(hyprctl workspaces -j | jq --argjson aid "$active_id" '
+        sort_by(.id) | map({id, name, monitor, windows, active: (.id == $aid)})
+      ')
+      if [[ $json == true ]]; then
+        printf '%s\n' "$workspaces"
+      else
+        jq -r '.[] | "\((if .active then "*" else " " end))ws:\(.id)\t\(.monitor)\twindows:\(.windows)\t\(.name)"' <<<"$workspaces" |
+          awk -F'\t' '{ printf "%-8s %-14s %-12s %s\n", $1, $2, $3, $4 }'
+      fi ;;
+    focus)
+      local target="${1:-}"
+      [[ -n $target && $target != "-h" && $target != "--help" ]] || { echo "Usage: oma-use workspace focus <ID|next|prev|previous>" >&2; exit 1; }
+      local ws_arg="$target"
+      case "$target" in
+        next)     ws_arg="m+1" ;;
+        prev)     ws_arg="m-1" ;;
+        previous) ws_arg="previous_per_monitor" ;;
+      esac
+      oma_hypr_dispatch "hl.dsp.focus({ workspace = \"$ws_arg\" })" workspace "$ws_arg" ;;
+    layout)
+      local mode="${1:-current}"
+      case "$mode" in
+        current)
+          if command -v omarchy-hyprland-workspace-layout-current >/dev/null 2>&1; then
+            omarchy-hyprland-workspace-layout-current
+          else
+            hyprctl getoption general:layout -j | jq -r '.str // "dwindle"'
+          fi ;;
+        dwindle|floating|scrolling|toggle)
+          if command -v omarchy-hyprland-workspace-layout-toggle >/dev/null 2>&1; then
+            if [[ $mode == "toggle" ]]; then
+              omarchy-hyprland-workspace-layout-toggle
+            else
+              omarchy-hyprland-workspace-layout-toggle "$mode"
+            fi
+          else
+            echo "omarchy-hyprland-workspace-layout-toggle not found" >&2; exit 1
+          fi ;;
+        *) echo "Usage: oma-use workspace layout [current|dwindle|floating|scrolling|toggle]" >&2; exit 1 ;;
+      esac ;;
+    move-monitor)
+      local dest="${1:-}"
+      [[ -n $dest ]] || { echo "Usage: oma-use workspace move-monitor <l|r|u|d|MONITOR>" >&2; exit 1; }
+      if dir=$(oma_norm_dir "$dest" 2>/dev/null); then
+        dest="$dir"
+      fi
+      oma_hypr_dispatch "hl.dsp.workspace.move({ monitor = \"$dest\" })" movecurrentworkspacetomonitor "$dest" ;;
+    *)
+      echo "Unknown workspace action: $sub" >&2; exit 1 ;;
+  esac
+}
+
+# ---------- shot ----------
+cmd_shot() {
+  local monitor="" win_addr="" region="" out="" scale="" json=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -m|--monitor) monitor="${2:-}"; shift 2 ;;
+      --monitor=*)  monitor="${1#*=}"; shift ;;
+      -w|--window)  win_addr="${2:-}"; shift 2 ;;
+      --window=*)   win_addr="${1#*=}"; shift ;;
+      -r|--region)  region="${2:-}"; shift 2 ;;
+      --region=*)   region="${1#*=}"; shift ;;
+      -s|--scale)   scale="${2:-}"; shift 2 ;;
+      --scale=*)    scale="${1#*=}"; shift ;;
+      -o|--out)     out="${2:-}"; shift 2 ;;
+      --out=*)      out="${1#*=}"; shift ;;
+      -j|--json)    json=true; shift ;;
+      -h|--help)
+        cat >&2 <<'EOF'
+Usage: oma-use shot [--monitor NAME|--window ADDR|--region X,Y,W,H] [--scale WIDTH] [--out PATH] [--json]
+
+Take an instant, non-interactive Wayland screenshot via grim (no picker, no editor, no clipboard touch).
+Defaults to the focused monitor.
+EOF
+        exit 0 ;;
+      *) echo "Unknown option: $1" >&2; exit 1 ;;
+    esac
+  done
+
+  command -v grim >/dev/null 2>&1 || { echo "oma-use shot: grim is required" >&2; exit 1; }
+
+  if [[ -z $out ]]; then
+    out="${TMPDIR:-/tmp}/oma-use-shot-$(date +%Y%m%d-%H%M%S).png"
+  fi
+  mkdir -p "$(dirname -- "$out")"
+
+  local target_desc=""
+  if [[ -n $win_addr ]]; then
+    local addr geom
+    addr=$(oma_validate_addr "$win_addr")
+    geom=$(hyprctl clients -j | jq -r --arg a "$addr" '.[] | select(.address == $a) | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"')
+    [[ -n $geom ]] || { echo "Could not resolve geometry for $addr" >&2; exit 1; }
+    grim -g "$geom" "$out"
+    target_desc="window:$addr"
+  elif [[ -n $region ]]; then
+    # Accept "X,Y,W,H" or grim's "X,Y WxH"
+    local geom="$region"
+    if [[ $region =~ ^([0-9]+),([0-9]+),([0-9]+),([0-9]+)$ ]]; then
+      geom="${BASH_REMATCH[1]},${BASH_REMATCH[2]} ${BASH_REMATCH[3]}x${BASH_REMATCH[4]}"
+    fi
+    grim -g "$geom" "$out"
+    target_desc="region:$geom"
+  else
+    if [[ -z $monitor ]]; then
+      monitor=$(hyprctl monitors -j | jq -r 'first(.[] | select(.focused == true) | .name) // first(.[].name) // empty')
+    fi
+    [[ -n $monitor ]] || { echo "No monitor found" >&2; exit 1; }
+    grim -o "$monitor" "$out"
+    target_desc="monitor:$monitor"
+  fi
+
+  if [[ -n $scale ]]; then
+    [[ $scale =~ ^[0-9]+$ ]] || { echo "Invalid scale width: $scale" >&2; exit 1; }
+    if command -v magick >/dev/null 2>&1; then
+      magick "$out" -resize "${scale}x>" "$out"
+    elif command -v ffmpeg >/dev/null 2>&1; then
+      local tmp="${out}.scaled.${out##*.}"
+      ffmpeg -y -v error -i "$out" -vf "scale='min($scale,iw)':-2" "$tmp" && mv -f "$tmp" "$out"
+    fi
+  fi
+
+  if [[ $json == true ]]; then
+    local bytes dims w=0 h=0
+    bytes=$(stat -c%s "$out" 2>/dev/null || echo 0)
+    if command -v ffprobe >/dev/null 2>&1; then
+      dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$out" 2>/dev/null || true)
+      if [[ $dims =~ ^([0-9]+)x([0-9]+)$ ]]; then
+        w="${BASH_REMATCH[1]}"; h="${BASH_REMATCH[2]}"
+      fi
+    fi
+    jq -n --arg path "$out" --arg target "$target_desc" --argjson width "$w" --argjson height "$h" --argjson bytes "$bytes" \
+      '{path: $path, target: $target, width: $width, height: $height, bytes: $bytes}'
+  else
+    printf '%s\n' "$out"
+  fi
+}
+
+# ---------- record (persistent via systemd-run --user) ----------
+OMA_REC_UNIT="oma-use-record.service"
+OMA_REC_STATE="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/oma-use-record.json"
+
+cmd_record_is_active() {
+  if [[ -r $OMA_REC_STATE ]]; then
+    local mode
+    mode=$(jq -r '.mode // ""' "$OMA_REC_STATE" 2>/dev/null || true)
+    if [[ $mode == "omarchy" ]]; then
+      omarchy capture screenrecording --status >/dev/null 2>&1 && return 0
+    elif [[ $mode == "wf-recorder" ]]; then
+      systemctl --user is-active --quiet "$OMA_REC_UNIT" 2>/dev/null && return 0
+    fi
+  fi
+  command -v omarchy >/dev/null 2>&1 && omarchy capture screenrecording --status >/dev/null 2>&1 && return 0
+  return 1
+}
+
+cmd_record() {
+  local sub="${1:-}"
+  case "$sub" in
+    ""|-h|--help)
+      cat >&2 <<'EOF'
+Usage: oma-use record <start|stop|status> [options]
+
+Persistent Wayland screen recording that survives across ephemeral agent tool calls
+(runs inside a detached systemd --user transient unit).
+
+Commands:
+  start [--monitor NAME] [--out FILE] [--audio] [--mic] [--json]
+  stop [--json]
+  status [--json]
+EOF
+      [[ -n $sub ]] && exit 0 || exit 1 ;;
+  esac
+  shift
+
+  case "$sub" in
+    status)
+      local json=false
+      [[ ${1:-} == "-j" || ${1:-} == "--json" ]] && json=true
+      if cmd_record_is_active; then
+        local info='{}'
+        [[ -r $OMA_REC_STATE ]] && info=$(cat "$OMA_REC_STATE")
+        local now elapsed=0 started monitor out
+        now=$(date +%s)
+        started=$(jq -r '.startedAt // 0' <<<"$info")
+        (( started > 0 )) && elapsed=$(( now - started ))
+        monitor=$(jq -r '.monitor // "focused"' <<<"$info")
+        out=$(jq -r '.output // ""' <<<"$info")
+        if [[ $json == true ]]; then
+          jq -n --arg monitor "$monitor" --arg output "$out" --argjson elapsed "$elapsed" \
+            '{active: true, monitor: $monitor, output: $output, elapsedSeconds: $elapsed}'
+        else
+          printf 'recording  monitor:%s  elapsed:%ss%s\n' "$monitor" "$elapsed" "${out:+  out:$out}"
+        fi
+        exit 0
+      else
+        if [[ $json == true ]]; then
+          echo '{"active": false}'
+        else
+          echo "idle"
+        fi
+        exit 1
+      fi ;;
+
+    start)
+      local monitor="" out="" audio=false mic=false json=false
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          -m|--monitor) monitor="${2:-}"; shift 2 ;;
+          --monitor=*)  monitor="${1#*=}"; shift ;;
+          -o|--out)     out="${2:-}"; shift 2 ;;
+          --out=*)      out="${1#*=}"; shift ;;
+          --audio)      audio=true; shift ;;
+          --mic)        mic=true; shift ;;
+          -j|--json)    json=true; shift ;;
+          -h|--help)    echo "Usage: oma-use record start [--monitor NAME] [--out FILE] [--audio] [--mic] [--json]" >&2; exit 0 ;;
+          *) echo "Unknown option: $1" >&2; exit 1 ;;
+        esac
+      done
+
+      if cmd_record_is_active; then
+        echo "oma-use record: a recording is already active" >&2
+        exit 1
+      fi
+
+      local focused_mon
+      focused_mon=$(hyprctl monitors -j | jq -r 'first(.[] | select(.focused == true) | .name) // first(.[].name) // empty')
+      local target_mon="${monitor:-$focused_mon}"
+      [[ -n $target_mon ]] || { echo "No monitor found" >&2; exit 1; }
+
+      systemctl --user stop "$OMA_REC_UNIT" 2>/dev/null || true
+      systemctl --user reset-failed "$OMA_REC_UNIT" 2>/dev/null || true
+
+      local mode="" rec_out="" started
+      started=$(date +%s)
+
+      # Use direct wf-recorder when targeting a custom output path or non-focused monitor;
+      # otherwise prefer Omarchy's native screenrecord inside a persistent systemd user unit.
+      if [[ -n $out || ( -n $monitor && $monitor != "$focused_mon" ) ]] || ! command -v omarchy >/dev/null 2>&1; then
+        command -v wf-recorder >/dev/null 2>&1 || { echo "oma-use record: wf-recorder not found" >&2; exit 1; }
+        mode="wf-recorder"
+        if [[ -z $out ]]; then
+          local vdir="$HOME/Videos"
+          mkdir -p "$vdir"
+          rec_out="$vdir/screenrecording-$(date +%Y-%m-%d_%H-%M-%S).mp4"
+        else
+          mkdir -p "$(dirname -- "$out")"
+          rec_out="$out"
+        fi
+        local wf_args=(-o "$target_mon" -f "$rec_out")
+        [[ $audio == true ]] && wf_args+=(--audio)
+        systemd-run --user --quiet --unit="$OMA_REC_UNIT" \
+          --property=KillSignal=SIGINT \
+          --property=TimeoutStopSec=10 \
+          -- wf-recorder "${wf_args[@]}"
+        # Wait briefly until active
+        local i
+        for (( i=0; i<25; i++ )); do
+          systemctl --user is-active --quiet "$OMA_REC_UNIT" 2>/dev/null && break
+          sleep 0.1
+        done
+        systemctl --user is-active --quiet "$OMA_REC_UNIT" 2>/dev/null || { echo "oma-use record: wf-recorder failed to start" >&2; exit 1; }
+      else
+        mode="omarchy"
+        local oma_args=(capture screenrecording --fullscreen)
+        [[ $audio == true ]] && oma_args+=(--with-desktop-audio)
+        [[ $mic == true ]] && oma_args+=(--with-microphone-audio)
+        systemd-run --user --quiet --unit="$OMA_REC_UNIT" \
+          --property=RemainAfterExit=yes \
+          -- omarchy "${oma_args[@]}"
+        local i
+        for (( i=0; i<50; i++ )); do
+          omarchy capture screenrecording --status >/dev/null 2>&1 && break
+          sleep 0.1
+        done
+        omarchy capture screenrecording --status >/dev/null 2>&1 || { echo "oma-use record: omarchy screenrecord failed to start" >&2; exit 1; }
+        local rfile="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy}/omarchy-screenrecord-filename"
+        [[ -r $rfile ]] && rec_out=$(<"$rfile")
+      fi
+
+      jq -n --arg mode "$mode" --arg monitor "$target_mon" --arg output "$rec_out" --argjson startedAt "$started" \
+        '{mode: $mode, monitor: $monitor, output: $output, startedAt: $startedAt}' >"$OMA_REC_STATE"
+
+      if [[ $json == true ]]; then
+        jq '. + {active: true}' "$OMA_REC_STATE"
+      else
+        printf 'started  mode:%s  monitor:%s%s\n' "$mode" "$target_mon" "${rec_out:+  out:$rec_out}"
+      fi ;;
+
+    stop)
+      local json=false
+      [[ ${1:-} == "-j" || ${1:-} == "--json" ]] && json=true
+      local mode="" rec_out=""
+      if [[ -r $OMA_REC_STATE ]]; then
+        mode=$(jq -r '.mode // ""' "$OMA_REC_STATE" 2>/dev/null || true)
+        rec_out=$(jq -r '.output // ""' "$OMA_REC_STATE" 2>/dev/null || true)
+      fi
+
+      if [[ $mode == "wf-recorder" ]]; then
+        systemctl --user stop "$OMA_REC_UNIT" 2>/dev/null || true
+      else
+        local stop_out=""
+        stop_out=$(omarchy capture screenrecording --stop-recording 2>/dev/null || true)
+        [[ -n $stop_out && -f $stop_out ]] && rec_out="$stop_out"
+        systemctl --user stop "$OMA_REC_UNIT" 2>/dev/null || true
+      fi
+      rm -f "$OMA_REC_STATE"
+
+      # Wait up to 3s for MP4 finalization
+      if [[ -n $rec_out ]]; then
+        local i prev_sz=-1 cur_sz=0
+        for (( i=0; i<15; i++ )); do
+          if [[ -f $rec_out ]]; then
+            cur_sz=$(stat -c%s "$rec_out" 2>/dev/null || echo 0)
+            if (( cur_sz > 0 && cur_sz == prev_sz )); then break; fi
+            prev_sz=$cur_sz
+          fi
+          sleep 0.2
+        done
+      fi
+
+      local bytes=0 dur="0" w=0 h=0 fps=""
+      if [[ -n $rec_out && -f $rec_out ]]; then
+        bytes=$(stat -c%s "$rec_out" 2>/dev/null || echo 0)
+        if command -v ffprobe >/dev/null 2>&1; then
+          dur=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$rec_out" 2>/dev/null || echo 0)
+          local meta
+          meta=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate -of csv=p=0:s=, "$rec_out" 2>/dev/null || true)
+          IFS=, read -r w h fps <<<"$meta"
+          w="${w:-0}"; h="${h:-0}"
+        fi
+      fi
+
+      if [[ $json == true ]]; then
+        jq -n --arg path "$rec_out" --argjson bytes "$bytes" --arg duration "$dur" \
+          --argjson width "$w" --argjson height "$h" --arg fps "$fps" \
+          '{path: $path, bytes: $bytes, duration: ($duration | tonumber? // 0), width: $width, height: $height, fps: $fps}'
+      else
+        printf '%s\n' "$rec_out"
+      fi ;;
+
+    *)
+      echo "Unknown record action: $sub (expected start|stop|status)" >&2; exit 1 ;;
+  esac
+}
+
+# ---------- launch ----------
+cmd_launch() {
+  local kind="exec" wait_win=false timeout=10 json=false target=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --url|--webapp) kind="url"; shift ;;
+      --tui)          kind="tui"; shift ;;
+      --app)          kind="app"; shift ;;
+      --wait)         wait_win=true; shift ;;
+      --timeout)      timeout="${2:-10}"; shift 2 ;;
+      --timeout=*)    timeout="${1#*=}"; shift ;;
+      -j|--json)      json=true; shift ;;
+      -h|--help)
+        cat >&2 <<'EOF'
+Usage: oma-use launch [--url|--tui|--app] [--wait] [--timeout SEC] [--json] <target>
+
+Launch a command, URL (in a new browser window), TUI, or Omarchy app launcher.
+With --wait, blocks until the newly opened Hyprland window appears and prints its address and geometry.
+EOF
+        exit 0 ;;
+      --) shift; target="$*"; break ;;
+      -*) echo "Unknown option: $1" >&2; exit 1 ;;
+      *)  target="${target:+$target }$1"; shift ;;
+    esac
+  done
+  [[ -n $target ]] || { echo "Usage: oma-use launch [--url|--tui|--app] [--wait] <target>" >&2; exit 1; }
+
+  local before_addrs=""
+  if [[ $wait_win == true ]]; then
+    before_addrs=$(hyprctl clients -j | jq -r '.[].address')
+  fi
+
+  local launch_cmd=""
+  case "$kind" in
+    url)
+      if command -v omarchy-launch-browser >/dev/null 2>&1; then
+        launch_cmd="omarchy-launch-browser --new-window $(printf '%q' "$target")"
+      else
+        launch_cmd="xdg-open $(printf '%q' "$target")"
+      fi ;;
+    tui)
+      if command -v omarchy-launch-tui >/dev/null 2>&1; then
+        launch_cmd="omarchy-launch-tui $target"
+      else
+        launch_cmd="xdg-terminal-exec -e $target"
+      fi ;;
+    app)
+      if command -v omarchy-launch-or-focus >/dev/null 2>&1; then
+        launch_cmd="omarchy-launch-or-focus $target"
+      else
+        launch_cmd="$target"
+      fi ;;
+    exec)
+      launch_cmd="$target" ;;
+  esac
+
+  local escaped_cmd
+  escaped_cmd="${launch_cmd//\\/\\\\}"
+  escaped_cmd="${escaped_cmd//\"/\\\"}"
+  oma_hypr_dispatch "hl.dsp.exec_cmd(\"$escaped_cmd\")" exec "$launch_cmd"
+
+  if [[ $wait_win == false ]]; then
+    [[ $json == true ]] && jq -n --arg cmd "$launch_cmd" '{launched: true, command: $cmd}' || echo "launched"
+    return 0
+  fi
+
+  local deadline=$(( $(date +%s) + timeout ))
+  local found=""
+  while (( $(date +%s) <= deadline )); do
+    found=$(hyprctl clients -j | jq -c --arg before "$before_addrs" '
+      ($before | split("\n") | map(select(length > 0))) as $seen
+      | first(.[] | select((.address as $a | $seen | index($a)) | not)) // empty
+    ')
+    if [[ -n $found ]]; then
+      if [[ $json == true ]]; then
+        jq '{address, class, title, workspace: .workspace.id, at, size, pid}' <<<"$found"
+      else
+        jq -r '"\(.address)  ws:\(.workspace.id)  \(.at[0]),\(.at[1])  \(.size[0])x\(.size[1])  \(.class)  \(.title)"' <<<"$found"
+      fi
+      return 0
+    fi
+    sleep 0.1
+  done
+
+  echo "oma-use launch: timed out after ${timeout}s waiting for new window" >&2
+  return 1
+}
+
+# ---------- key & type ----------
+cmd_key() {
+  local combo="" target=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -w|--window) target="${2:-}"; shift 2 ;;
+      --window=*)  target="${1#*=}"; shift ;;
+      -h|--help)
+        cat >&2 <<'EOF'
+Usage: oma-use key <combo> [--window ADDR]
+
+Send a key or shortcut chord (e.g. ctrl+r, ctrl+shift+p, alt+t, Return, Escape).
+Uses Hyprland send_key_state down/up (no stuck keys, works on a targeted window without stealing focus).
+EOF
+        exit 0 ;;
+      *) [[ -z $combo ]] && combo="$1" || { echo "Unexpected arg: $1" >&2; exit 1; }; shift ;;
+    esac
+  done
+  [[ -n $combo ]] || { echo "Usage: oma-use key <combo> [--window ADDR]" >&2; exit 1; }
+
+  # Parse mods + key from combo (e.g. ctrl+shift+r -> mods="CTRL SHIFT", key="r")
+  local IFS='+' parts=()
+  read -r -a parts <<<"$combo"
+  local key="${parts[-1]}"
+  local mods=()
+  local i m
+  for (( i=0; i<${#parts[@]}-1; i++ )); do
+    m=$(tr '[:lower:]' '[:upper:]' <<<"${parts[i]}")
+    case "$m" in
+      CTRL|CONTROL) mods+=(CTRL) ;;
+      ALT)          mods+=(ALT) ;;
+      SHIFT)        mods+=(SHIFT) ;;
+      SUPER|META|MOD4) mods+=(SUPER) ;;
+      *) echo "Unknown modifier: ${parts[i]}" >&2; exit 1 ;;
+    esac
+  done
+  local mod_str=""
+  (( ${#mods[@]} > 0 )) && mod_str="${mods[*]}"
+
+  local win_lua="" win_legacy=""
+  if [[ -n $target ]]; then
+    local addr
+    addr=$(oma_validate_addr "$target")
+    win_lua=", window = \"address:$addr\""
+    win_legacy=",address:$addr"
+  fi
+
+  local down_lua="hl.dsp.send_key_state({ mods = \"$mod_str\", key = \"$key\", state = \"down\"$win_lua })"
+  local up_lua="hl.dsp.send_key_state({ mods = \"$mod_str\", key = \"$key\", state = \"up\"$win_lua })"
+
+  if hyprctl dispatch "$down_lua" >/dev/null 2>&1; then
+    sleep 0.04
+    hyprctl dispatch "$up_lua" >/dev/null 2>&1 || true
+  elif hyprctl dispatch sendshortcut "${mod_str},${key}${win_legacy}" >/dev/null 2>&1; then
+    :
+  elif command -v wtype >/dev/null 2>&1; then
+    local wargs=()
+    for m in "${mods[@]}"; do
+      case "$m" in
+        CTRL)  wargs+=(-M ctrl) ;;
+        ALT)   wargs+=(-M alt) ;;
+        SHIFT) wargs+=(-M shift) ;;
+        SUPER) wargs+=(-M logo) ;;
+      esac
+    done
+    wargs+=(-k "$key")
+    wtype "${wargs[@]}"
+  else
+    echo "oma-use key: failed to dispatch key combo" >&2
+    exit 1
+  fi
+}
+
+cmd_type() {
+  local target="" text=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -w|--window) target="${2:-}"; shift 2 ;;
+      --window=*)  target="${1#*=}"; shift ;;
+      -h|--help)
+        echo "Usage: oma-use type [--window ADDR] <text>" >&2; exit 0 ;;
+      --) shift; text="$*"; break ;;
+      *)  text="${text:+$text }$1"; shift ;;
+    esac
+  done
+  [[ -n $text ]] || { echo "Usage: oma-use type [--window ADDR] <text>" >&2; exit 1; }
+  command -v wtype >/dev/null 2>&1 || { echo "oma-use type: wtype is required" >&2; exit 1; }
+
+  local prev_addr="" addr=""
+  if [[ -n $target ]]; then
+    addr=$(oma_validate_addr "$target")
+    prev_addr=$(hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' || true)
+    if [[ $prev_addr != "$addr" ]]; then
+      oma_hypr_dispatch "hl.dsp.focus({ window = \"address:$addr\" })" focuswindow "address:$addr"
+    fi
+  fi
+
+  wtype -- "$text"
+
+  if [[ -n $addr && -n $prev_addr && $prev_addr != "$addr" ]]; then
+    oma_hypr_dispatch "hl.dsp.focus({ window = \"address:$prev_addr\" })" focuswindow "address:$prev_addr" || true
+  fi
+}
+
+# ---------- cursor ----------
+cmd_cursor() {
+  local sub="${1:-pos}"
+  case "$sub" in
+    pos)
+      if [[ ${2:-} == "-j" || ${2:-} == "--json" ]]; then
+        hyprctl cursorpos -j
+      else
+        hyprctl cursorpos -j | jq -r '"\(.x),\(.y)"'
+      fi ;;
+    move)
+      local x="${2:-}" y="${3:-}"
+      [[ $x =~ ^[0-9]+$ && $y =~ ^[0-9]+$ ]] || { echo "Usage: oma-use cursor move <x> <y>" >&2; exit 1; }
+      oma_hypr_dispatch "hl.dsp.cursor.move({ x = $x, y = $y })" movecursor "$x" "$y" ;;
+    -h|--help)
+      echo "Usage: oma-use cursor [pos [--json] | move <x> <y>]" >&2; exit 0 ;;
+    *) echo "Unknown cursor action: $sub" >&2; exit 1 ;;
+  esac
+}
+
+# ---------- clip ----------
+cmd_clip() {
+  local sub="${1:-}"
+  case "$sub" in
+    get)
+      command -v wl-paste >/dev/null 2>&1 || { echo "oma-use clip: wl-paste is required" >&2; exit 1; }
+      wl-paste --no-newline ;;
+    set)
+      command -v wl-copy >/dev/null 2>&1 || { echo "oma-use clip: wl-copy is required" >&2; exit 1; }
+      shift
+      if [[ $# -gt 0 ]]; then
+        printf '%s' "$*" | wl-copy
+      else
+        wl-copy
+      fi ;;
+    -h|--help)
+      echo "Usage: oma-use clip <get | set [text]>" >&2; exit 0 ;;
+    *) echo "Usage: oma-use clip <get | set [text]>" >&2; exit 1 ;;
+  esac
+}
+
+# ---------- find ----------
+cmd_find() {
+  local query="" json=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -j|--json) json=true; shift ;;
+      -h|--help)
+        echo "Usage: oma-use find <query> [--json]" >&2
+        echo "Search live installed omarchy commands and Hyprland default Lua bindings." >&2
+        exit 0 ;;
+      *) query="${query:+$query }$1"; shift ;;
+    esac
+  done
+  [[ -n $query ]] || { echo "Usage: oma-use find <query> [--json]" >&2; exit 1; }
+
+  local cmds_json='[]'
+  if command -v omarchy >/dev/null 2>&1; then
+    cmds_json=$(omarchy commands --json 2>/dev/null | jq --arg q "$query" '
+      [.commands[]? | select(
+        ((.route // "") + " " + (.summary // "") + " " + ((.aliases // []) | join(" ")))
+        | test($q; "i")
+      ) | {route, summary, args, aliases}]
+    ' || echo '[]')
+  fi
+
+  local omarchy_path="${OMARCHY_PATH:-/usr/share/omarchy}"
+  local binds_json='[]'
+  if [[ -d "$omarchy_path/default/hypr/bindings" ]]; then
+    local matches
+    matches=$(grep -rn -i -- "$query" "$omarchy_path/default/hypr/bindings/" 2>/dev/null | head -n 25 || true)
+    if [[ -n $matches ]]; then
+      binds_json=$(jq -R -s 'split("\n") | map(select(length > 0))' <<<"$matches")
+    fi
+  fi
+
+  if [[ $json == true ]]; then
+    jq -n --arg query "$query" --argjson commands "$cmds_json" --argjson bindings "$binds_json" \
+      '{query: $query, commands: $commands, bindings: $bindings}'
+  else
+    local nc nb
+    nc=$(jq 'length' <<<"$cmds_json")
+    nb=$(jq 'length' <<<"$binds_json")
+    echo "=== Omarchy commands ($nc) ==="
+    if (( nc > 0 )); then
+      jq -r '.[] | "  \(.route)\(if (.args // "") != "" then " " + .args else "" end)  —  \(.summary)"' <<<"$cmds_json"
+    else
+      echo "  (none)"
+    fi
+    echo "=== Hyprland default bindings ($nb) ==="
+    if (( nb > 0 )); then
+      jq -r '.[] | "  " + .' <<<"$binds_json"
+    else
+      echo "  (none)"
+    fi
+  fi
+}
+
+# ---------- doctor ----------
+cmd_doctor() {
+  local json=false
+  [[ ${1:-} == "-j" || ${1:-} == "--json" ]] && json=true
+
+  local hypr_ver="missing" lua_mode=false
+  if command -v hyprctl >/dev/null 2>&1; then
+    hypr_ver=$(hyprctl version 2>/dev/null | head -n 1 || echo "installed")
+    if hyprctl eval 'return 1' >/dev/null 2>&1; then
+      lua_mode=true
+    fi
+  fi
+
+  local tools=(hyprctl jq grim wf-recorder wtype wl-copy wl-paste systemd-run omarchy ffprobe)
+  local rows=()
+  local t p
+  for t in "${tools[@]}"; do
+    p=$(command -v "$t" 2>/dev/null || true)
+    rows+=("$(jq -n --arg name "$t" --arg path "$p" '{name: $name, present: ($path != ""), path: $path}')")
+  done
+  local tools_json
+  tools_json=$(printf '%s\n' "${rows[@]}" | jq -s '.')
+
+  if [[ $json == true ]]; then
+    jq -n --arg version "$OMA_USE_VERSION" --arg hyprland "$hypr_ver" --argjson lua "$lua_mode" \
+      --arg wayland "${WAYLAND_DISPLAY:-}" --argjson tools "$tools_json" \
+      '{version: $version, hyprland: $hyprland, hyprlandLua: $lua, waylandDisplay: $wayland, tools: $tools}'
+  else
+    printf 'oma-use %s\n' "$OMA_USE_VERSION"
+    printf 'Hyprland: %s (lua_dispatch=%s)\n' "$hypr_ver" "$lua_mode"
+    printf 'Wayland:  %s\n' "${WAYLAND_DISPLAY:-(unset)}"
+    jq -r '.[] | "  \(if .present then "[ok]" else "[--]" end) \(.name)\(if .present then "  " + .path else "" end)"' <<<"$tools_json"
+  fi
+}
+
+# ---------- main router ----------
+sub="${1:-}"
+[[ -n $sub ]] || { usage; exit 1; }
+shift
+
+case "$sub" in
+  -h|--help|help)  usage; exit 0 ;;
+  -v|--version|version) echo "oma-use $OMA_USE_VERSION"; exit 0 ;;
+  state)           cmd_state "$@" ;;
+  windows|ls)      exec "$(helper_bin omarchy-hyprland-window-list)" "$@" ;;
+  batch)           exec "$(helper_bin omarchy-hyprland-window-batch)" "$@" ;;
+  window|win)      cmd_window "$@" ;;
+  workspace|ws)    cmd_workspace "$@" ;;
+  shot|screenshot) cmd_shot "$@" ;;
+  record|rec)      cmd_record "$@" ;;
+  launch|open)     cmd_launch "$@" ;;
+  key)             cmd_key "$@" ;;
+  type)            cmd_type "$@" ;;
+  cursor)          cmd_cursor "$@" ;;
+  clip|clipboard)  cmd_clip "$@" ;;
+  find|search)     cmd_find "$@" ;;
+  doctor)          cmd_doctor "$@" ;;
+  *)
+    echo "oma-use: unknown command '$sub' (run 'oma-use --help')" >&2
+    exit 1 ;;
+esac

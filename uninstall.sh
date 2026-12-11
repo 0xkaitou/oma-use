@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Clean uninstaller for oma-use
+
+set -euo pipefail
+
+BIN_DIR="${OMA_USE_BIN_DIR:-$HOME/.local/bin}"
+LIB_DIR="${OMA_USE_LIB_DIR:-$HOME/.local/lib/oma-use}"
+SKILL_DIR="${OMA_USE_SKILL_DIR:-$HOME/.agents/skills/oma-use}"
+
+rm -f \
+  "$BIN_DIR/oma-use" \
+  "$BIN_DIR/omarchy-hyprland-window-list" \
+  "$BIN_DIR/omarchy-hyprland-window-focus" \
+  "$BIN_DIR/omarchy-hyprland-window-split" \
+  "$BIN_DIR/omarchy-hyprland-window-move" \
+  "$BIN_DIR/omarchy-hyprland-window-swap" \
+  "$BIN_DIR/omarchy-hyprland-window-resize" \
+  "$BIN_DIR/omarchy-hyprland-window-batch"
+
+rm -rf "$LIB_DIR" "$SKILL_DIR"
+
+for link in \
+  "$HOME/.claude/skills/oma-use" \
+  "$HOME/.codex/skills/oma-use" \
+  "$HOME/.gemini/config/skills/oma-use" \
+  "$HOME/.config/opencode/skills/oma-use"; do
+  [[ -L $link ]] && rm -f "$link"
+done
+
+echo "Uninstalled oma-use."

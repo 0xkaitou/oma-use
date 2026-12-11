@@ -1,0 +1,199 @@
+#!/bin/bash
+
+# omarchy:summary=List Hyprland windows with workspace and geometry
+# omarchy:args=[--workspace ID|active] [--proc] [--json]
+# omarchy:examples=omarchy hyprland window list | omarchy hyprland window list --workspace active --proc --json
+
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: omarchy-hyprland-window-list [--workspace ID|active] [--proc] [--json]
+
+List Hyprland windows sorted by workspace and screen position (x, y).
+
+Options:
+  -w, --workspace ID|active  Filter to a workspace ID (or "active")
+  -p, --proc                 Include running command (resolves terminal foreground process)
+  -j, --json                 Emit JSON instead of a formatted table
+  -h, --help                 Show this help
+EOF
+}
+
+workspace=""
+show_proc=false
+json=false
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -w|--workspace)
+      [[ $# -ge 2 ]] || { usage; exit 1; }
+      workspace="$2"
+      shift 2
+      ;;
+    --workspace=*)
+      workspace="${1#*=}"
+      shift
+      ;;
+    -p|--proc)
+      show_proc=true
+      shift
+      ;;
+    -j|--json)
+      json=true
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage
+      exit 1
+      ;;
+  esac
+done
+
+if [[ $workspace == "active" ]]; then
+  workspace=$(hyprctl activeworkspace -j | jq -r '.id // empty')
+  [[ -n $workspace ]] || { echo "Failed to read active workspace" >&2; exit 1; }
+fi
+
+active_addr=$(hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' || true)
+clients=$(hyprctl clients -j)
+
+proc_map='{}'
+if [[ $show_proc == true ]]; then
+  pids=$(jq -r --arg ws "$workspace" '
+    .[] | select($ws == "" or (.workspace.id | tostring) == $ws or .workspace.name == $ws) | .pid
+  ' <<<"$clients" | sort -u)
+
+  if [[ -n $pids ]]; then
+    ps_table=$(ps -eo pid=,ppid=,tpgid=,comm=,args= 2>/dev/null || true)
+    proc_map=$(awk -v pids="$pids" -v home="$HOME" '
+      BEGIN {
+        n = split(pids, arr, /\n/)
+        for (i = 1; i <= n; i++) if (arr[i] != "") want[arr[i]] = 1
+      }
+      {
+        p = $1; pp = $2; tg = $3; c = $4
+        # Extract args starting after 4th field
+        line = $0
+        sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]*/, "", line)
+        ppid[p] = pp; tpgid[p] = tg; comm[p] = c; args[p] = line
+        kids[pp] = kids[pp] " " p
+      }
+      function is_shell(c) {
+        return (c == "bash" || c == "zsh" || c == "fish" || c == "sh" || c == "dash" || c == "nu" || c == "elvish")
+      }
+      function short_cmd(s,   parts, m, b, rest, out) {
+        m = split(s, parts, /[ \t]+/)
+        b = parts[1]
+        sub(/^.*\//, "", b)
+        out = b
+        if (m >= 2) {
+          rest = parts[2]
+          if (home != "" && index(rest, home "/") == 1) rest = "~" substr(rest, length(home) + 1)
+          out = out " " rest
+        }
+        if (length(out) > 48) out = substr(out, 1, 47) "…"
+        return out
+      }
+      function json_escape(s) {
+        gsub(/\\/, "\\\\", s)
+        gsub(/"/, "\\\"", s)
+        gsub(/\t/, " ", s)
+        gsub(/\r/, "", s)
+        return s
+      }
+      END {
+        printf "{"
+        first = 1
+        for (p in want) {
+          label = comm[p]
+          # Only descend for terminals spawning a shell child
+          shell_pid = ""
+          nk = split(kids[p], ka, " ")
+          for (i = 1; i <= nk; i++) {
+            k = ka[i]
+            if (k != "" && is_shell(comm[k])) { shell_pid = k; break }
+          }
+          if (shell_pid != "") {
+            fg = tpgid[shell_pid]
+            if (fg != "" && fg != shell_pid && args[fg] != "") {
+              label = short_cmd(args[fg])
+            } else {
+              # Walk direct child of shell if tpgid matches shell
+              nk2 = split(kids[shell_pid], ka2, " ")
+              chosen = ""
+              for (i = 1; i <= nk2; i++) if (ka2[i] != "") { chosen = ka2[i]; break }
+              if (chosen != "" && args[chosen] != "") label = short_cmd(args[chosen])
+              else label = comm[shell_pid]
+            }
+          }
+          if (!first) printf ","
+          first = 0
+          printf "\"%s\":\"%s\"", p, json_escape(label)
+        }
+        printf "}"
+      }
+    ' <<<"$ps_table")
+  fi
+fi
+
+jq_filter='
+  map(
+    select($ws == "" or (.workspace.id | tostring) == $ws or .workspace.name == $ws)
+    | {
+        address,
+        workspace: .workspace.id,
+        workspaceName: .workspace.name,
+        monitor,
+        at,
+        size,
+        class,
+        title,
+        floating,
+        pinned,
+        fullscreen,
+        focused: (.address == $active),
+        pid
+      }
+    + (if $show_proc == "true" then { proc: ($procs[(.pid | tostring)] // "") } else {} end)
+  )
+  | sort_by(.workspace, .at[0], .at[1])
+'
+
+if [[ $json == true ]]; then
+  jq --arg ws "$workspace" --arg active "$active_addr" --arg show_proc "$show_proc" --argjson procs "$proc_map" "$jq_filter" <<<"$clients"
+elif [[ $show_proc == true ]]; then
+  jq -r --arg ws "$workspace" --arg active "$active_addr" --arg show_proc "$show_proc" --argjson procs "$proc_map" "$jq_filter"'
+    | .[]
+    | [
+        (if .focused then "*" else " " end) + .address,
+        ("ws:" + (.workspace | tostring)),
+        ((.at[0] | tostring) + "," + (.at[1] | tostring)),
+        ((.size[0] | tostring) + "x" + (.size[1] | tostring)),
+        ((if .floating then "F" else "-" end) + (if .pinned then "P" else "-" end)),
+        (.class // "-"),
+        (.proc // "-"),
+        (.title // "")
+      ]
+    | @tsv
+  ' <<<"$clients" | awk -F'\t' '{ printf "%-16s %-6s %-11s %-11s %-3s %-28s %-34s %s\n", $1, $2, $3, $4, $5, $6, $7, $8 }'
+else
+  jq -r --arg ws "$workspace" --arg active "$active_addr" --arg show_proc "$show_proc" --argjson procs "$proc_map" "$jq_filter"'
+    | .[]
+    | [
+        (if .focused then "*" else " " end) + .address,
+        ("ws:" + (.workspace | tostring)),
+        ((.at[0] | tostring) + "," + (.at[1] | tostring)),
+        ((.size[0] | tostring) + "x" + (.size[1] | tostring)),
+        ((if .floating then "F" else "-" end) + (if .pinned then "P" else "-" end)),
+        (.class // "-"),
+        (.title // "")
+      ]
+    | @tsv
+  ' <<<"$clients" | awk -F'\t' '{ printf "%-16s %-6s %-11s %-11s %-3s %-32s %s\n", $1, $2, $3, $4, $5, $6, $7 }'
+fi

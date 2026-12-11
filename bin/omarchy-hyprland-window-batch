@@ -1,0 +1,239 @@
+#!/bin/bash
+
+# omarchy:summary=Run multiple Hyprland window tiling operations in one atomic batch
+# omarchy:args=[--no-restore] <op>...
+# omarchy:examples=omarchy hyprland window batch "split 0x55a..." "move l 0x55b..." "swap d 0x55b..."
+
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: omarchy-hyprland-window-batch [--no-restore] <op>...
+
+Execute multiple window tiling operations in a single atomic hyprctl --batch IPC call.
+Previous window focus is restored once at the end unless --no-restore is passed or the last op is focus.
+
+Supported operations (each passed as one quoted argument):
+  split [address]
+  move <l|r|u|d|left|right|up|down|workspace:ID> [address] [--silent]
+  swap <l|r|u|d|left|right|up|down> [address]
+  resize <dx> <dy> [address]
+  focus <address|l|r|u|d|left|right|up|down>
+EOF
+}
+
+hypr_batch() {
+  local joined="" cmd out line total=0 ok_count=0
+  for cmd in "$@"; do
+    joined+="${joined:+ ; }dispatch $cmd"
+  done
+  out=$(hyprctl --batch "$joined" 2>/dev/null) || return 1
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    (( ++total ))
+    [[ $line == "ok" ]] && (( ++ok_count ))
+  done <<<"$out"
+  if (( total == $# && ok_count == $# )); then
+    return 0
+  elif (( ok_count == 0 )); then
+    return 1
+  fi
+  return 2
+}
+
+restore_focus=true
+ops=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --no-restore)
+      restore_focus=false
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      ops+=("$@")
+      break
+      ;;
+    -*)
+      echo "Unknown option: $1" >&2
+      usage
+      exit 1
+      ;;
+    *)
+      ops+=("$1")
+      shift
+      ;;
+  esac
+done
+
+(( ${#ops[@]} > 0 )) || { usage; exit 1; }
+
+clients=$(hyprctl clients -j)
+prev_addr=$(hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' || true)
+cur_addr="$prev_addr"
+last_is_focus=false
+
+declare -A valid_addrs
+while IFS= read -r a; do
+  [[ -n $a ]] && valid_addrs["$a"]=1
+done < <(jq -r '.[].address // empty' <<<"$clients")
+
+norm_dir() {
+  case "$1" in
+    l|left)  printf 'l' ;;
+    r|right) printf 'r' ;;
+    u|up)    printf 'u' ;;
+    d|down)  printf 'd' ;;
+    *)       return 1 ;;
+  esac
+}
+
+validate_addr() {
+  local addr="${1#address:}"
+  if [[ ! $addr =~ ^0x[0-9a-fA-F]+$ ]]; then
+    echo "Invalid window address: $1" >&2
+    exit 1
+  fi
+  if [[ -z ${valid_addrs[$addr]:-} ]]; then
+    echo "Window not found: $addr" >&2
+    exit 1
+  fi
+  printf '%s' "$addr"
+}
+
+lua_cmds=()
+legacy_cmds=()
+
+ensure_focus() {
+  local addr="$1"
+  if [[ $cur_addr != "$addr" ]]; then
+    lua_cmds+=("hl.dsp.focus({ window = \"address:$addr\" })")
+    legacy_cmds+=("focuswindow address:$addr")
+    cur_addr="$addr"
+  fi
+}
+
+for raw_op in "${ops[@]}"; do
+  read -r -a parts <<<"$raw_op"
+  (( ${#parts[@]} > 0 )) || continue
+  action="${parts[0]}"
+  last_is_focus=false
+
+  case "$action" in
+    split)
+      if (( ${#parts[@]} > 2 )); then
+        echo "Invalid op: $raw_op" >&2; exit 1
+      fi
+      if (( ${#parts[@]} == 2 )); then
+        addr=$(validate_addr "${parts[1]}")
+        ensure_focus "$addr"
+      fi
+      lua_cmds+=('hl.dsp.layout("togglesplit")')
+      legacy_cmds+=("layoutmsg togglesplit")
+      ;;
+
+    move)
+      (( ${#parts[@]} >= 2 && ${#parts[@]} <= 4 )) || { echo "Invalid op: $raw_op" >&2; exit 1; }
+      dest="${parts[1]}"
+      target=""
+      silent=false
+      for (( i=2; i<${#parts[@]}; i++ )); do
+        if [[ ${parts[i]} == "--silent" ]]; then
+          silent=true
+        elif [[ -z $target ]]; then
+          target="${parts[i]}"
+        else
+          echo "Invalid op: $raw_op" >&2; exit 1
+        fi
+      done
+      if [[ $dest == workspace:* ]]; then
+        ws="${dest#workspace:}"
+        [[ -n $ws && $ws =~ ^[a-zA-Z0-9:_+-]+$ ]] || { echo "Invalid workspace in op: $raw_op" >&2; exit 1; }
+        follow="true"; legacy_disp="movetoworkspace"
+        if [[ $silent == true ]]; then
+          follow="false"; legacy_disp="movetoworkspacesilent"
+        fi
+        if [[ -n $target ]]; then
+          addr=$(validate_addr "$target")
+          lua_cmds+=("hl.dsp.window.move({ workspace = \"$ws\", follow = $follow, window = \"address:$addr\" })")
+          legacy_cmds+=("$legacy_disp $ws,address:$addr")
+        else
+          lua_cmds+=("hl.dsp.window.move({ workspace = \"$ws\", follow = $follow })")
+          legacy_cmds+=("$legacy_disp $ws")
+        fi
+        [[ $silent == false ]] && cur_addr=""
+      else
+        dir=$(norm_dir "$dest") || { echo "Invalid direction in op: $raw_op" >&2; exit 1; }
+        if [[ -n $target ]]; then
+          addr=$(validate_addr "$target")
+          ensure_focus "$addr"
+        fi
+        lua_cmds+=("hl.dsp.window.move({ direction = \"$dir\" })")
+        legacy_cmds+=("movewindow $dir")
+      fi
+      ;;
+
+    swap)
+      (( ${#parts[@]} == 2 || ${#parts[@]} == 3 )) || { echo "Invalid op: $raw_op" >&2; exit 1; }
+      dir=$(norm_dir "${parts[1]}") || { echo "Invalid direction in op: $raw_op" >&2; exit 1; }
+      if (( ${#parts[@]} == 3 )); then
+        addr=$(validate_addr "${parts[2]}")
+        ensure_focus "$addr"
+      fi
+      lua_cmds+=("hl.dsp.window.swap({ direction = \"$dir\" })")
+      legacy_cmds+=("swapwindow $dir")
+      ;;
+
+    resize)
+      (( ${#parts[@]} == 3 || ${#parts[@]} == 4 )) || { echo "Invalid op: $raw_op" >&2; exit 1; }
+      dx="${parts[1]}"; dy="${parts[2]}"
+      if [[ ! $dx =~ ^[+-]?[0-9]+$ || ! $dy =~ ^[+-]?[0-9]+$ ]]; then
+        echo "Invalid pixel delta in op: $raw_op" >&2; exit 1
+      fi
+      if (( ${#parts[@]} == 4 )); then
+        addr=$(validate_addr "${parts[3]}")
+        ensure_focus "$addr"
+      fi
+      lua_cmds+=("hl.dsp.window.resize({ x = ${dx#+}, y = ${dy#+}, relative = true })")
+      legacy_cmds+=("resizeactive $dx $dy")
+      ;;
+
+    focus)
+      (( ${#parts[@]} == 2 )) || { echo "Invalid op: $raw_op" >&2; exit 1; }
+      last_is_focus=true
+      if dir=$(norm_dir "${parts[1]}"); then
+        lua_cmds+=("hl.dsp.focus({ direction = \"$dir\" })")
+        legacy_cmds+=("movefocus $dir")
+        cur_addr=""
+      else
+        addr=$(validate_addr "${parts[1]}")
+        ensure_focus "$addr"
+      fi
+      ;;
+
+    *)
+      echo "Unknown op '$action' in: $raw_op" >&2
+      exit 1
+      ;;
+  esac
+done
+
+(( ${#lua_cmds[@]} > 0 )) || exit 0
+
+if [[ $restore_focus == true && $last_is_focus == false && -n $prev_addr && $cur_addr != "$prev_addr" ]]; then
+  lua_cmds+=("hl.dsp.focus({ window = \"address:$prev_addr\" })")
+  legacy_cmds+=("focuswindow address:$prev_addr")
+fi
+
+status=0
+hypr_batch "${lua_cmds[@]}" || status=$?
+if (( status == 1 )); then
+  hypr_batch "${legacy_cmds[@]}"
+elif (( status != 0 )); then
+  exit 1
+fi

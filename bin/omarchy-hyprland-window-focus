@@ -1,0 +1,60 @@
+#!/bin/bash
+
+# omarchy:summary=Focus a Hyprland window by address or direction
+# omarchy:args=<address|l|r|u|d|left|right|up|down>
+# omarchy:examples=omarchy hyprland window focus left | omarchy hyprland window focus 0x55a1b2c3d4e0
+
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: omarchy-hyprland-window-focus <address|l|r|u|d|left|right|up|down>
+
+Focus a Hyprland window by window address (0x...) or cardinal direction.
+EOF
+}
+
+hypr_dispatch() {
+  local lua="$1"
+  shift
+  hyprctl dispatch "$lua" >/dev/null 2>&1 || hyprctl dispatch "$@" >/dev/null
+}
+
+case "${1:-}" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  "")
+    usage
+    exit 1
+    ;;
+esac
+
+target="$1"
+
+case "$target" in
+  l|left)  dir="l" ;;
+  r|right) dir="r" ;;
+  u|up)    dir="u" ;;
+  d|down)  dir="d" ;;
+  *)       dir="" ;;
+esac
+
+if [[ -n $dir ]]; then
+  hypr_dispatch "hl.dsp.focus({ direction = \"$dir\" })" movefocus "$dir"
+  exit 0
+fi
+
+addr="${target#address:}"
+if [[ ! $addr =~ ^0x[0-9a-fA-F]+$ ]]; then
+  echo "Invalid target: $target (expected l|r|u|d|left|right|up|down or 0x... address)" >&2
+  exit 1
+fi
+
+if ! hyprctl clients -j | jq -e --arg a "$addr" 'any(.[]; .address == $a)' >/dev/null; then
+  echo "Window not found: $addr" >&2
+  exit 1
+fi
+
+hypr_dispatch "hl.dsp.focus({ window = \"address:$addr\" })" focuswindow "address:$addr"

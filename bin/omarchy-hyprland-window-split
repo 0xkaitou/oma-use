@@ -1,0 +1,98 @@
+#!/bin/bash
+
+# omarchy:summary=Toggle split orientation (horizontal/vertical) for a tiled window
+# omarchy:args=[window-address] [--focus]
+# omarchy:examples=omarchy hyprland window split | omarchy hyprland window split 0x55a1b2c3d4e0
+
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: omarchy-hyprland-window-split [window-address] [--focus]
+
+Toggle horizontal/vertical split orientation on the window's parent container.
+When a window address is given, previous focus is restored atomically unless --focus is set.
+EOF
+}
+
+hypr_batch() {
+  local joined="" cmd out line total=0 ok_count=0
+  for cmd in "$@"; do
+    joined+="${joined:+ ; }dispatch $cmd"
+  done
+  out=$(hyprctl --batch "$joined" 2>/dev/null) || return 1
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    (( ++total ))
+    [[ $line == "ok" ]] && (( ++ok_count ))
+  done <<<"$out"
+  if (( total == $# && ok_count == $# )); then
+    return 0
+  elif (( ok_count == 0 )); then
+    return 1
+  fi
+  return 2
+}
+
+target=""
+keep_focus=false
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --focus)
+      keep_focus=true
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "Unknown option: $1" >&2
+      usage
+      exit 1
+      ;;
+    *)
+      [[ -z $target ]] || { usage; exit 1; }
+      target="$1"
+      shift
+      ;;
+  esac
+done
+
+lua_cmds=()
+legacy_cmds=()
+
+if [[ -n $target ]]; then
+  addr="${target#address:}"
+  if [[ ! $addr =~ ^0x[0-9a-fA-F]+$ ]]; then
+    echo "Invalid window address: $target" >&2
+    exit 1
+  fi
+  if ! hyprctl clients -j | jq -e --arg a "$addr" 'any(.[]; .address == $a)' >/dev/null; then
+    echo "Window not found: $addr" >&2
+    exit 1
+  fi
+  prev_addr=$(hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' || true)
+  if [[ $prev_addr != "$addr" ]]; then
+    lua_cmds+=("hl.dsp.focus({ window = \"address:$addr\" })")
+    legacy_cmds+=("focuswindow address:$addr")
+  fi
+  lua_cmds+=('hl.dsp.layout("togglesplit")')
+  legacy_cmds+=("layoutmsg togglesplit")
+  if [[ $keep_focus == false && -n $prev_addr && $prev_addr != "$addr" ]]; then
+    lua_cmds+=("hl.dsp.focus({ window = \"address:$prev_addr\" })")
+    legacy_cmds+=("focuswindow address:$prev_addr")
+  fi
+else
+  lua_cmds+=('hl.dsp.layout("togglesplit")')
+  legacy_cmds+=("layoutmsg togglesplit")
+fi
+
+status=0
+hypr_batch "${lua_cmds[@]}" || status=$?
+if (( status == 1 )); then
+  hypr_batch "${legacy_cmds[@]}"
+elif (( status != 0 )); then
+  exit 1
+fi
