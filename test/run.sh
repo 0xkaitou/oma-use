@@ -572,4 +572,99 @@ assert_contains "shot.ws.peek.grim" "$ws_pk_log" "grim -o HDMI-A-2"
 assert_contains "shot.ws.peek.restore.ws" "$ws_pk_log" "dispatch hl.dsp.workspace.goto(11)"
 assert_contains "shot.ws.peek.restore.focus" "$ws_pk_log" "dispatch hl.dsp.focus({ window = \"address:0x3333\" })"
 
+echo "=== 10. Test oma-use bg eval env without XDG_RUNTIME_DIR double-nesting ==="
+BG_ENV_TEST="$TMP/bg-env-test"
+BG_ENV_MOCK="$BG_ENV_TEST/mock"
+BG_ENV_LOG="$BG_ENV_TEST/calls.log"
+BG_HOST_RT="$BG_ENV_TEST/run-user"
+BG_STATE_BASE="$BG_ENV_TEST/state"
+BG_SESS_RT="$BG_HOST_RT/oma-use-bg-tear"
+BG_SESS_STATE="$BG_STATE_BASE/sessions/tear"
+mkdir -p "$BG_ENV_MOCK" "$BG_SESS_RT" "$BG_SESS_STATE"
+
+# Create a real UNIX socket so [[ -S $BG_SWAYSOCK ]] passes
+python3 - "$BG_SESS_RT/sway-ipc.sock" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sys.argv[1])
+s.close()
+PY
+
+cat >"$BG_SESS_STATE/env" <<EOF
+BG_RT_DIR='$BG_SESS_RT'
+BG_WAYLAND_DISPLAY='wayland-bg-1'
+BG_SWAYSOCK='$BG_SESS_RT/sway-ipc.sock'
+BG_DISPLAY=':99'
+BG_DBUS_ADDRESS='unix:path=$BG_SESS_RT/dbus.sock'
+BG_ATSPI_ADDRESS='unix:path=$BG_SESS_RT/atspi.sock'
+BG_RENDERER='gles2'
+EOF
+
+cat >"$BG_ENV_MOCK/swaymsg" <<'MOCK'
+#!/bin/bash
+if [[ $* == *get_outputs* ]]; then
+  echo '[{"name":"HEADLESS-1","current_mode":{"width":1280,"height":720}}]'
+  exit 0
+fi
+if [[ $* == *get_tree* ]]; then
+  echo '{"type":"root","nodes":[]}'
+  exit 0
+fi
+echo '[{"success":true}]'
+MOCK
+cat >"$BG_ENV_MOCK/systemctl" <<'MOCK'
+#!/bin/bash
+printf 'systemctl xdg=%s dbus=%s args=%s\n' "${XDG_RUNTIME_DIR:-}" "${DBUS_SESSION_BUS_ADDRESS:-}" "$*" >>"${BG_ENV_LOG:?}"
+exit 1
+MOCK
+cat >"$BG_ENV_MOCK/grim" <<'MOCK'
+#!/bin/bash
+printf 'grim xdg=%s args=%s\n' "${XDG_RUNTIME_DIR:-}" "$*" >>"${BG_ENV_LOG:?}"
+out="${@: -1}"
+printf '\x89PNG\r\n\x1a\nMOCKPNG' >"$out"
+MOCK
+cat >"$BG_ENV_MOCK/wtype" <<'MOCK'
+#!/bin/bash
+printf 'wtype xdg=%s args=%s\n' "${XDG_RUNTIME_DIR:-}" "$*" >>"${BG_ENV_LOG:?}"
+MOCK
+chmod +x "$BG_ENV_MOCK/swaymsg" "$BG_ENV_MOCK/systemctl" "$BG_ENV_MOCK/grim" "$BG_ENV_MOCK/wtype"
+
+# Run inside an isolated subshell: eval env, then run status, shot, key, stop in the SAME shell!
+(
+  export PATH="$BG_ENV_MOCK:$REPO_DIR/bin:$PATH"
+  export BG_ENV_LOG="$BG_ENV_LOG"
+  export XDG_RUNTIME_DIR="$BG_HOST_RT"
+  export XDG_STATE_HOME="$BG_ENV_TEST/xdg-state"
+  export OMA_USE_BG_STATE_DIR="$BG_STATE_BASE"
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=$BG_HOST_RT/host-bus"
+  unset OMA_USE_BG_BASE_RUNTIME_DIR OMA_USE_BG_HOST_DBUS OMA_USE_BG_SESSION OMA_USE_BG_RT_DIR
+
+  env_out=$(oma-use bg --session tear env)
+  eval "$env_out"
+
+  [[ "$XDG_RUNTIME_DIR" == "$BG_SESS_RT" ]] || { echo "FAIL: XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >&2; exit 1; }
+  [[ "$OMA_USE_BG_BASE_RUNTIME_DIR" == "$BG_HOST_RT" ]] || { echo "FAIL: OMA_USE_BG_BASE_RUNTIME_DIR=$OMA_USE_BG_BASE_RUNTIME_DIR" >&2; exit 1; }
+
+  # Subsequent commands in the SAME shell after eval env must work without double-nesting
+  st_out=$(oma-use bg --session tear status)
+  grep -q "^UP  1280x720" <<<"$st_out" || { echo "FAIL: post-eval status failed: $st_out" >&2; exit 1; }
+  oma-use bg --session tear shot --out "$BG_ENV_TEST/shot.png" >/dev/null
+  oma-use bg --session tear key Return >/dev/null
+
+  # Also test without OMA_USE_BG_BASE_RUNTIME_DIR AND with nested OMA_USE_BG_STATE_DIR (regex strip fallback!)
+  st_fallback=$(unset OMA_USE_BG_BASE_RUNTIME_DIR; OMA_USE_BG_STATE_DIR="$BG_SESS_STATE" oma-use bg --session tear status)
+  grep -q "^UP  1280x720" <<<"$st_fallback" || { echo "FAIL: fallback strip status failed: $st_fallback" >&2; exit 1; }
+
+  oma-use bg --session tear stop >/dev/null
+)
+bg_env_log_txt=$(cat "$BG_ENV_LOG")
+assert_contains "bg.eval.grim" "$bg_env_log_txt" "grim xdg=$BG_SESS_RT"
+assert_contains "bg.eval.wtype" "$bg_env_log_txt" "wtype xdg=$BG_SESS_RT"
+assert_contains "bg.eval.systemctl.host" "$bg_env_log_txt" "systemctl xdg=$BG_HOST_RT dbus=unix:path=$BG_HOST_RT/host-bus"
+if grep -q "oma-use-bg-tear/oma-use-bg" "$BG_ENV_LOG"; then
+  echo "FAIL: double-nested XDG_RUNTIME_DIR appeared in log!" >&2
+  exit 1
+fi
+(( ++PASS ))
+
 echo "ALL TESTS PASSED ($PASS assertions)"

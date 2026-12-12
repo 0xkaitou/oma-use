@@ -51,8 +51,34 @@ done
 set -- "${_bg_args[@]}"
 [[ $BG_SESSION =~ ^[a-zA-Z0-9._-]+$ ]] || { echo "oma-use bg: invalid session name '$BG_SESSION' (use [a-zA-Z0-9._-])" >&2; exit 1; }
 
+# Resolve host runtime dir safely even after `eval "$(oma-use bg [--session NAME] env)"`
+# or inside an app launched by `oma-use bg run`, where XDG_RUNTIME_DIR is already an
+# oma-use-bg session directory (preventing .../oma-use-bg-NAME/oma-use-bg-NAME nesting).
+BG_HOST_RT_DIR="${OMA_USE_BG_BASE_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-}}"
+BG_HOST_RT_DIR="${BG_HOST_RT_DIR%/}"
+if [[ $BG_HOST_RT_DIR =~ ^(.+)/oma-use-bg(-[a-zA-Z0-9._-]+)?$ ]]; then
+  BG_HOST_RT_DIR="${BASH_REMATCH[1]}"
+fi
+if [[ -z $BG_HOST_RT_DIR ]]; then
+  if [[ -d "/run/user/$(id -u)" ]]; then
+    BG_HOST_RT_DIR="/run/user/$(id -u)"
+  else
+    BG_HOST_RT_DIR="/tmp"
+  fi
+fi
+
 BG_BASE_STATE_DIR="${OMA_USE_BG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/oma-use/bg}"
-BG_BASE_RT_DIR="${OMA_USE_BG_RT_DIR:-${XDG_RUNTIME_DIR:-/tmp}/oma-use-bg}"
+BG_BASE_STATE_DIR="${BG_BASE_STATE_DIR%/}"
+if [[ $BG_BASE_STATE_DIR =~ ^(.+)/sessions/[a-zA-Z0-9._-]+$ ]]; then
+  BG_BASE_STATE_DIR="${BASH_REMATCH[1]}"
+fi
+
+BG_BASE_RT_DIR="${OMA_USE_BG_RT_DIR:-$BG_HOST_RT_DIR/oma-use-bg}"
+BG_BASE_RT_DIR="${BG_BASE_RT_DIR%/}"
+if [[ $BG_BASE_RT_DIR =~ ^(.+/oma-use-bg)-[a-zA-Z0-9._-]+$ ]]; then
+  BG_BASE_RT_DIR="${BASH_REMATCH[1]}"
+fi
+
 if [[ $BG_SESSION == "default" ]]; then
   BG_STATE_DIR="$BG_BASE_STATE_DIR"
   BG_RT_DIR="$BG_BASE_RT_DIR"
@@ -73,6 +99,28 @@ BG_REC_STATE="$BG_STATE_DIR/record.json"
 BG_REFS_FILE="$BG_STATE_DIR/refs.json"
 BG_STATUS_FILE="$BG_BASE_STATE_DIR/status.json"
 BG_CHROME_PROFILE="$BG_STATE_DIR/chromium-profile"
+
+# Always talk to the host user systemd instance even when XDG_RUNTIME_DIR /
+# DBUS_SESSION_BUS_ADDRESS have been switched to the hidden session via `eval "$(oma-use bg env)"`.
+bg_systemctl() {
+  if [[ -n ${OMA_USE_BG_HOST_DBUS:-} ]]; then
+    XDG_RUNTIME_DIR="$BG_HOST_RT_DIR" DBUS_SESSION_BUS_ADDRESS="$OMA_USE_BG_HOST_DBUS" systemctl --user "$@"
+  elif [[ -S "$BG_HOST_RT_DIR/bus" ]]; then
+    XDG_RUNTIME_DIR="$BG_HOST_RT_DIR" DBUS_SESSION_BUS_ADDRESS="unix:path=$BG_HOST_RT_DIR/bus" systemctl --user "$@"
+  else
+    XDG_RUNTIME_DIR="$BG_HOST_RT_DIR" systemctl --user "$@"
+  fi
+}
+
+bg_systemd_run() {
+  if [[ -n ${OMA_USE_BG_HOST_DBUS:-} ]]; then
+    XDG_RUNTIME_DIR="$BG_HOST_RT_DIR" DBUS_SESSION_BUS_ADDRESS="$OMA_USE_BG_HOST_DBUS" systemd-run --user "$@"
+  elif [[ -S "$BG_HOST_RT_DIR/bus" ]]; then
+    XDG_RUNTIME_DIR="$BG_HOST_RT_DIR" DBUS_SESSION_BUS_ADDRESS="unix:path=$BG_HOST_RT_DIR/bus" systemd-run --user "$@"
+  else
+    XDG_RUNTIME_DIR="$BG_HOST_RT_DIR" systemd-run --user "$@"
+  fi
+}
 
 usage() {
   cat <<'EOF'
@@ -198,14 +246,14 @@ bg_stop_session_units() {
   [[ $BG_SESSION != "default" ]] && sess_tag="bg-${BG_SESSION}"
   local u
   for u in "$BG_PEEK_UNIT" "$BG_REC_UNIT" "$BG_POINTER_UNIT" "$BG_UNIT"; do
-    systemctl --user stop "$u" 2>/dev/null || true
-    systemctl --user reset-failed "$u" 2>/dev/null || true
+    bg_systemctl stop "$u" 2>/dev/null || true
+    bg_systemctl reset-failed "$u" 2>/dev/null || true
   done
   local app_units
-  app_units=$(systemctl --user list-units --plain --no-legend --all "oma-use-${sess_tag}-app-*.service" 2>/dev/null | awk '{print $1}' || true)
+  app_units=$(bg_systemctl list-units --plain --no-legend --all "oma-use-${sess_tag}-app-*.service" 2>/dev/null | awk '{print $1}' || true)
   for u in $app_units; do
-    systemctl --user stop "$u" 2>/dev/null || true
-    systemctl --user reset-failed "$u" 2>/dev/null || true
+    bg_systemctl stop "$u" 2>/dev/null || true
+    bg_systemctl reset-failed "$u" 2>/dev/null || true
   done
 }
 
@@ -298,10 +346,10 @@ BOOT
   local start_ok=false
   for try_ren in gles2 pixman; do
     renderer="$try_ren"
-    systemctl --user stop "$BG_UNIT" 2>/dev/null || true
-    systemctl --user reset-failed "$BG_UNIT" 2>/dev/null || true
+    bg_systemctl stop "$BG_UNIT" 2>/dev/null || true
+    bg_systemctl reset-failed "$BG_UNIT" 2>/dev/null || true
     rm -f "$BG_RT_DIR"/wayland-* "$BG_RT_DIR"/sway-ipc.*.sock "$BG_STATE_DIR/dbus.env"
-    systemd-run --user --quiet --collect --unit="$BG_UNIT" \
+    bg_systemd_run --quiet --collect --unit="$BG_UNIT" \
       --property=StandardOutput="file:$BG_STATE_DIR/sway.log" \
       --property=StandardError="file:$BG_STATE_DIR/sway.log" \
       --setenv=WLR_BACKENDS=headless \
@@ -323,7 +371,7 @@ BOOT
         start_ok=true
         break
       fi
-      systemctl --user is-active --quiet "$BG_UNIT" 2>/dev/null || break
+      bg_systemctl is-active --quiet "$BG_UNIT" 2>/dev/null || break
       sleep 0.1
     done
     [[ $start_ok == true ]] && break
@@ -346,7 +394,7 @@ BOOT
 
   # Detect Xwayland DISPLAY owned by this sway instance if present
   local sway_pid
-  sway_pid=$(systemctl --user show -p MainPID --value "$BG_UNIT" 2>/dev/null || true)
+  sway_pid=$(bg_systemctl show -p MainPID --value "$BG_UNIT" 2>/dev/null || true)
   if [[ -n $sway_pid && $sway_pid != "0" ]]; then
     xdisp=$(ps -eo ppid=,args= | awk -v p="$sway_pid" '$1==p && /Xwayland/ { for(i=2;i<=NF;i++) if($i ~ /^:[0-9]+$/) { print $i; exit } }' || true)
   fi
@@ -362,7 +410,7 @@ BG_RENDERER=$(printf '%q' "$renderer")
 EOF
 
   # Keep one virtual pointer bound on the hidden display's own seat
-  systemd-run --user --quiet --collect --unit="$BG_POINTER_UNIT" \
+  bg_systemd_run --quiet --collect --unit="$BG_POINTER_UNIT" \
     --setenv=XDG_RUNTIME_DIR="$BG_RT_DIR" \
     --setenv=WAYLAND_DISPLAY="$wdisp" \
     -- python3 "$POINTER_HELPER" keepalive
@@ -415,7 +463,7 @@ cmd_status() {
   local w h wins rec=false
   read -r w h < <(bg_dims)
   wins=$(bg_windows_json)
-  systemctl --user is-active --quiet "$BG_REC_UNIT" 2>/dev/null && rec=true
+  bg_systemctl is-active --quiet "$BG_REC_UNIT" 2>/dev/null && rec=true
 
   if [[ $json == true ]]; then
     jq -n \
@@ -438,6 +486,13 @@ cmd_status() {
 
 cmd_env() {
   load_bg_env
+  local host_dbus="${OMA_USE_BG_HOST_DBUS:-}"
+  if [[ -z $host_dbus && -n ${DBUS_SESSION_BUS_ADDRESS:-} && ${DBUS_SESSION_BUS_ADDRESS} != "${BG_DBUS_ADDRESS:-}" ]]; then
+    host_dbus="$DBUS_SESSION_BUS_ADDRESS"
+  fi
+  printf 'export OMA_USE_BG_BASE_RUNTIME_DIR=%q\n' "$BG_HOST_RT_DIR"
+  printf 'export OMA_USE_BG_SESSION=%q\n' "$BG_SESSION"
+  [[ -n $host_dbus ]] && printf 'export OMA_USE_BG_HOST_DBUS=%q\n' "$host_dbus"
   printf 'export XDG_RUNTIME_DIR=%q\n' "$BG_RT_DIR"
   printf 'export WAYLAND_DISPLAY=%q\n' "$BG_WAYLAND_DISPLAY"
   printf 'export SWAYSOCK=%q\n' "$BG_SWAYSOCK"
@@ -796,6 +851,7 @@ cmd_run() {
   local bg_path="$BG_STATE_DIR/bin:${PATH}"
   local env_args=(
     --setenv=PATH="$bg_path"
+    --setenv=OMA_USE_BG_BASE_RUNTIME_DIR="$BG_HOST_RT_DIR"
     --setenv=OMA_USE_BG_SESSION="$BG_SESSION"
     --setenv=OMA_USE_BG_STATE_DIR="$BG_STATE_DIR"
     --setenv=OMA_USE_BG_CHROME_PROFILE="$BG_CHROME_PROFILE"
@@ -820,14 +876,14 @@ cmd_run() {
     )
   fi
 
-  systemd-run --user --quiet --collect --unit="$unit" \
+  bg_systemd_run --quiet --collect --unit="$unit" \
     --property=StandardOutput="file:$log" \
     --property=StandardError="file:$log" \
     "${env_args[@]}" \
     -- "${cmd[@]}"
 
   local pid
-  pid=$(systemctl --user show -p MainPID --value "$unit" 2>/dev/null || echo 0)
+  pid=$(bg_systemctl show -p MainPID --value "$unit" 2>/dev/null || echo 0)
 
   if [[ $wait_win == false ]]; then
     if [[ $json == true ]]; then
@@ -1389,9 +1445,9 @@ cmd_record() {
       done
       [[ -n $out ]] || out="$HOME/Videos/oma-use-bg-$(date +%Y-%m-%d_%H-%M-%S).mp4"
       mkdir -p "$(dirname -- "$out")"
-      systemctl --user stop "$BG_REC_UNIT" 2>/dev/null || true
-      systemctl --user reset-failed "$BG_REC_UNIT" 2>/dev/null || true
-      systemd-run --user --quiet --collect --unit="$BG_REC_UNIT" \
+      bg_systemctl stop "$BG_REC_UNIT" 2>/dev/null || true
+      bg_systemctl reset-failed "$BG_REC_UNIT" 2>/dev/null || true
+      bg_systemd_run --quiet --collect --unit="$BG_REC_UNIT" \
         --property=KillSignal=SIGINT \
         --property=TimeoutStopSec=10 \
         --setenv=XDG_RUNTIME_DIR="$BG_RT_DIR" \
@@ -1399,10 +1455,10 @@ cmd_record() {
         -- wf-recorder -o HEADLESS-1 -f "$out"
       local i
       for (( i=0; i<25; i++ )); do
-        systemctl --user is-active --quiet "$BG_REC_UNIT" 2>/dev/null && break
+        bg_systemctl is-active --quiet "$BG_REC_UNIT" 2>/dev/null && break
         sleep 0.1
       done
-      systemctl --user is-active --quiet "$BG_REC_UNIT" 2>/dev/null || { echo "oma-use bg record: failed to start" >&2; exit 1; }
+      bg_systemctl is-active --quiet "$BG_REC_UNIT" 2>/dev/null || { echo "oma-use bg record: failed to start" >&2; exit 1; }
       jq -n --arg output "$out" --argjson startedAt "$(date +%s)" '{output: $output, startedAt: $startedAt}' >"$BG_REC_STATE"
       [[ $json == true ]] && jq '. + {active: true}' "$BG_REC_STATE" || printf 'started  out:%s\n' "$out" ;;
 
@@ -1411,7 +1467,7 @@ cmd_record() {
       [[ ${1:-} == "-j" || ${1:-} == "--json" ]] && json=true
       local out=""
       [[ -r $BG_REC_STATE ]] && out=$(jq -r '.output // ""' "$BG_REC_STATE" 2>/dev/null || true)
-      systemctl --user stop "$BG_REC_UNIT" 2>/dev/null || true
+      bg_systemctl stop "$BG_REC_UNIT" 2>/dev/null || true
       rm -f "$BG_REC_STATE"
       if [[ -n $out ]]; then
         local i prev=-1 cur=0
@@ -1443,7 +1499,7 @@ cmd_record() {
       fi ;;
 
     status)
-      if systemctl --user is-active --quiet "$BG_REC_UNIT" 2>/dev/null; then
+      if bg_systemctl is-active --quiet "$BG_REC_UNIT" 2>/dev/null; then
         echo "recording"
       else
         echo "idle"; exit 1
@@ -1649,12 +1705,12 @@ cmd_peek() {
         echo "oma-use bg peek: mpv or ffplay is required" >&2
         exit 1
       fi
-      local live_rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+      local live_rt="$BG_HOST_RT_DIR"
       local live_wd="${WAYLAND_DISPLAY:-wayland-1}"
       local title="oma-use bg peek (${BG_SESSION})"
 
-      systemctl --user stop "$BG_PEEK_UNIT" 2>/dev/null || true
-      systemctl --user reset-failed "$BG_PEEK_UNIT" 2>/dev/null || true
+      bg_systemctl stop "$BG_PEEK_UNIT" 2>/dev/null || true
+      bg_systemctl reset-failed "$BG_PEEK_UNIT" 2>/dev/null || true
 
       local peek_script="$BG_STATE_DIR/peek.sh"
       if [[ $viewer == "mpv" ]]; then
@@ -1679,14 +1735,14 @@ XDG_RUNTIME_DIR=$(printf '%q' "$BG_RT_DIR") WAYLAND_DISPLAY=$(printf '%q' "$BG_W
 PEEK
       fi
       chmod +x "$peek_script"
-      systemd-run --user --quiet --collect --unit="$BG_PEEK_UNIT" -- "$peek_script"
+      bg_systemd_run --quiet --collect --unit="$BG_PEEK_UNIT" -- "$peek_script"
       echo "peeking  session:${BG_SESSION}  viewer:${viewer}  size:${size}" ;;
     stop)
-      systemctl --user stop "$BG_PEEK_UNIT" 2>/dev/null || true
-      systemctl --user reset-failed "$BG_PEEK_UNIT" 2>/dev/null || true
+      bg_systemctl stop "$BG_PEEK_UNIT" 2>/dev/null || true
+      bg_systemctl reset-failed "$BG_PEEK_UNIT" 2>/dev/null || true
       echo "stopped" ;;
     status)
-      if systemctl --user is-active --quiet "$BG_PEEK_UNIT" 2>/dev/null; then
+      if bg_systemctl is-active --quiet "$BG_PEEK_UNIT" 2>/dev/null; then
         echo "peeking"
       else
         echo "idle"; exit 1
