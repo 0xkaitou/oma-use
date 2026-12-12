@@ -319,6 +319,16 @@ EOF
 }
 
 # ---------- shot ----------
+shot_grim() {
+  # Read-only grim helper: supports OMA_HOST_WAYLAND_DISPLAY when WAYLAND_DISPLAY is stripped in isolated agent shells.
+  local wd="${WAYLAND_DISPLAY:-${OMA_HOST_WAYLAND_DISPLAY:-}}"
+  if [[ -n $wd ]]; then
+    WAYLAND_DISPLAY="$wd" grim "$@"
+  else
+    grim "$@"
+  fi
+}
+
 shot_grim_has_toplevel() {
   grim -h 2>&1 | grep -q -- '-T '
 }
@@ -375,7 +385,7 @@ shot_composite_workspace() {
     title=$(jq -r ".[$idx].title // \"\"" <<<"$wins_json")
     local wfile="$tmp_dir/win-${idx}.png"
     if [[ -n $sid ]]; then
-      timeout 2 grim -T "$sid" "$wfile" >/dev/null 2>&1 || true
+      timeout 2 bash -c 'WAYLAND_DISPLAY="${1:-}" exec grim -T "$2" "$3"' _ "${WAYLAND_DISPLAY:-${OMA_HOST_WAYLAND_DISPLAY:-}}" "$sid" "$wfile" >/dev/null 2>&1 || true
     fi
     if [[ -s $wfile ]]; then
       got_any=1
@@ -586,13 +596,13 @@ EOF
     target_desc="window:$addr"
 
     if [[ $is_vis == "true" ]]; then
-      grim -g "$geom" "$out"
+      shot_grim -g "$geom" "$out"
       capture_mode="window-visible"
     else
       # Window is on an inactive/hidden workspace: NEVER grim wrong coordinates from another workspace!
       local captured=false
       if [[ -n $stable_id ]] && shot_grim_has_toplevel; then
-        timeout 3 grim -T "$stable_id" "$out" >/dev/null 2>&1 || true
+        timeout 3 bash -c 'WAYLAND_DISPLAY="${1:-}" exec grim -T "$2" "$3"' _ "${WAYLAND_DISPLAY:-${OMA_HOST_WAYLAND_DISPLAY:-}}" "$stable_id" "$out" >/dev/null 2>&1 || true
         if [[ -s $out ]]; then
           captured=true
           capture_mode="window-offscreen"
@@ -615,7 +625,7 @@ EOF
           [[ $peek_delay != "0" ]] && sleep "$peek_delay"
           local live_geom
           live_geom=$(hyprctl clients -j | jq -r --arg a "$addr" 'first(.[] | select((.address | ascii_downcase) == ($a | ascii_downcase)) | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])") // empty')
-          grim -g "${live_geom:-$geom}" "$out" || peek_rc=$?
+          shot_grim -g "${live_geom:-$geom}" "$out" || peek_rc=$?
         else
           peek_rc=1
         fi
@@ -636,7 +646,7 @@ EOF
       local mon_name ws_id
       mon_name=$(jq -r '.name' <<<"$vis_mon")
       ws_id=$(jq -r '.activeWorkspace.id' <<<"$vis_mon")
-      grim -o "$mon_name" "$out"
+      shot_grim -o "$mon_name" "$out"
       resolved_ws="$ws_id"
       resolved_mon="$mon_name"
       target_desc="workspace:${ws_id}:${mon_name}"
@@ -687,7 +697,7 @@ EOF
         local peek_rc=0
         if shot_goto_workspace "$ws_id"; then
           [[ $peek_delay != "0" ]] && sleep "$peek_delay"
-          grim -o "$mon_name" "$out" || peek_rc=$?
+          shot_grim -o "$mon_name" "$out" || peek_rc=$?
         else
           peek_rc=1
         fi
@@ -705,7 +715,7 @@ EOF
     if [[ $region =~ ^([0-9]+),([0-9]+),([0-9]+),([0-9]+)$ ]]; then
       geom="${BASH_REMATCH[1]},${BASH_REMATCH[2]} ${BASH_REMATCH[3]}x${BASH_REMATCH[4]}"
     fi
-    grim -g "$geom" "$out"
+    shot_grim -g "$geom" "$out"
     target_desc="region:$geom"
     capture_mode="region"
   else
@@ -713,7 +723,7 @@ EOF
       monitor=$(hyprctl monitors -j | jq -r 'first(.[] | select(.focused == true) | .name) // first(.[].name) // empty')
     fi
     [[ -n $monitor ]] || { echo "No monitor found" >&2; exit 1; }
-    grim -o "$monitor" "$out"
+    shot_grim -o "$monitor" "$out"
     resolved_mon="$monitor"
     target_desc="monitor:$monitor"
     capture_mode="monitor"

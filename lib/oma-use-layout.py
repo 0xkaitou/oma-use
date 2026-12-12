@@ -1255,7 +1255,10 @@ class SwayBgBackend:
                 v = v.strip().strip("'\"")
                 out[k] = v
                 if k in key_map:
-                    out[key_map[k]] = v
+                    if v:
+                        out[key_map[k]] = v
+                    else:
+                        out.pop(key_map[k], None)
         return out
 
     def isolate_browser_cmd(self, cmd: list[str], home: Path | None = None) -> list[str]:

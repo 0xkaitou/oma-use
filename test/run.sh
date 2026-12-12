@@ -667,4 +667,121 @@ if grep -q "oma-use-bg-tear/oma-use-bg" "$BG_ENV_LOG"; then
 fi
 (( ++PASS ))
 
+# 20. Xwayland force + fail-closed DISPLAY isolation in oma-use-bg + OMA_HOST_WAYLAND_DISPLAY for read-only shot
+echo "--- Test: oma-use bg xwayland force + fail-closed DISPLAY + shot host fallback ---"
+if ! grep -q '^xwayland force$' "$REPO_DIR/bin/oma-use-bg"; then
+  echo "FAIL: bin/oma-use-bg must configure 'xwayland force' (not lazy 'xwayland enable')" >&2
+  exit 1
+fi
+(( ++PASS ))
+
+BG_X11_TEST="$TMP/bg-x11-test"
+BG_X11_MOCK="$BG_X11_TEST/mock"
+BG_X11_HOST_RT="$BG_X11_TEST/run"
+BG_X11_STATE_BASE="$BG_X11_TEST/state"
+BG_X11_EMPTY_RT="$BG_X11_HOST_RT/oma-use-bg-nox11"
+BG_X11_EMPTY_STATE="$BG_X11_STATE_BASE/sessions/nox11"
+BG_X11_OK_RT="$BG_X11_HOST_RT/oma-use-bg-withx11"
+BG_X11_OK_STATE="$BG_X11_STATE_BASE/sessions/withx11"
+BG_X11_LOG="$BG_X11_TEST/calls.log"
+mkdir -p "$BG_X11_MOCK" "$BG_X11_EMPTY_RT" "$BG_X11_EMPTY_STATE" "$BG_X11_OK_RT" "$BG_X11_OK_STATE"
+
+python3 - "$BG_X11_EMPTY_RT/sway-ipc.sock" "$BG_X11_OK_RT/sway-ipc.sock" <<'PY'
+import socket, sys
+for p in sys.argv[1:]:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(p)
+    s.close()
+PY
+
+cat >"$BG_X11_EMPTY_STATE/env" <<EOF
+BG_RT_DIR='$BG_X11_EMPTY_RT'
+BG_WAYLAND_DISPLAY='wayland-bg-empty'
+BG_SWAYSOCK='$BG_X11_EMPTY_RT/sway-ipc.sock'
+BG_DISPLAY=''
+BG_DBUS_ADDRESS='unix:path=$BG_X11_EMPTY_RT/dbus.sock'
+BG_ATSPI_ADDRESS=''
+BG_RENDERER='gles2'
+EOF
+
+cat >"$BG_X11_OK_STATE/env" <<EOF
+BG_RT_DIR='$BG_X11_OK_RT'
+BG_WAYLAND_DISPLAY='wayland-bg-ok'
+BG_SWAYSOCK='$BG_X11_OK_RT/sway-ipc.sock'
+BG_DISPLAY=':42'
+BG_DBUS_ADDRESS='unix:path=$BG_X11_OK_RT/dbus.sock'
+BG_ATSPI_ADDRESS=''
+BG_RENDERER='gles2'
+EOF
+
+cat >"$BG_X11_MOCK/swaymsg" <<'MOCK'
+#!/bin/bash
+if [[ $* == *get_outputs* ]]; then echo '[{"name":"HEADLESS-1","current_mode":{"width":1280,"height":720}}]'; exit 0; fi
+if [[ $* == *get_tree* ]]; then echo '{"type":"root","nodes":[]}'; exit 0; fi
+echo '[{"success":true}]'
+MOCK
+cat >"$BG_X11_MOCK/systemd-run" <<'MOCK'
+#!/bin/bash
+printf 'systemd-run %s\n' "$*" >>"${BG_X11_LOG:?}"
+exit 0
+MOCK
+cat >"$BG_X11_MOCK/systemctl" <<'MOCK'
+#!/bin/bash
+if [[ $* == *MainPID* ]]; then echo 99999; exit 0; fi
+exit 1
+MOCK
+cat >"$BG_X11_MOCK/grim" <<'MOCK'
+#!/bin/bash
+printf 'grim WAYLAND_DISPLAY=%s args=%s\n' "${WAYLAND_DISPLAY:-UNSET}" "$*" >>"${BG_X11_LOG:?}"
+out="${@: -1}"
+printf '\x89PNG\r\n\x1a\nMOCKPNG' >"$out"
+MOCK
+cat >"$BG_X11_MOCK/hyprctl" <<'MOCK'
+#!/bin/bash
+if [[ $* == *monitors* ]]; then
+  echo '[{"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,"focused":true,"activeWorkspace":{"id":1,"name":"1"}}]'
+  exit 0
+fi
+echo '[]'
+MOCK
+chmod +x "$BG_X11_MOCK/swaymsg" "$BG_X11_MOCK/systemd-run" "$BG_X11_MOCK/systemctl" "$BG_X11_MOCK/grim" "$BG_X11_MOCK/hyprctl"
+
+# (a) Fail-closed when BG_DISPLAY is empty: cmd_env unsets DISPLAY, cmd_run passes UnsetEnvironment=DISPLAY
+x11_empty_env=$(PATH="$BG_X11_MOCK:$REPO_DIR/bin:$PATH" XDG_RUNTIME_DIR="$BG_X11_HOST_RT" OMA_USE_BG_STATE_DIR="$BG_X11_STATE_BASE" \
+  DISPLAY=":1" oma-use bg --session nox11 env)
+assert_contains "bg.x11.empty.env.unset" "$x11_empty_env" "unset DISPLAY"
+if grep -q "export DISPLAY=" <<<"$x11_empty_env"; then
+  echo "FAIL: cmd_env must not export DISPLAY when BG_DISPLAY is empty" >&2
+  exit 1
+fi
+(( ++PASS ))
+
+PATH="$BG_X11_MOCK:$REPO_DIR/bin:$PATH" BG_X11_LOG="$BG_X11_LOG" XDG_RUNTIME_DIR="$BG_X11_HOST_RT" OMA_USE_BG_STATE_DIR="$BG_X11_STATE_BASE" \
+  DISPLAY=":1" oma-use bg --session nox11 run -- java -version >/dev/null
+x11_log_empty=$(cat "$BG_X11_LOG")
+assert_contains "bg.x11.empty.run.unsetenv" "$x11_log_empty" "--property=UnsetEnvironment=DISPLAY"
+
+# (b) Isolated BG_DISPLAY present: cmd_run passes --setenv=DISPLAY=:42 (never host :1)
+: >"$BG_X11_LOG"
+PATH="$BG_X11_MOCK:$REPO_DIR/bin:$PATH" BG_X11_LOG="$BG_X11_LOG" XDG_RUNTIME_DIR="$BG_X11_HOST_RT" OMA_USE_BG_STATE_DIR="$BG_X11_STATE_BASE" \
+  DISPLAY=":1" oma-use bg --session withx11 run -- java -version >/dev/null
+x11_log_ok=$(cat "$BG_X11_LOG")
+assert_contains "bg.x11.ok.run.setenv" "$x11_log_ok" "--setenv=DISPLAY=:42"
+if grep -q -- "--setenv=DISPLAY=:1" <<<"$x11_log_ok"; then
+  echo "FAIL: host DISPLAY=:1 leaked into bg run" >&2
+  exit 1
+fi
+(( ++PASS ))
+
+# (c) Read-only oma-use shot works when WAYLAND_DISPLAY is stripped and OMA_HOST_WAYLAND_DISPLAY is set
+: >"$BG_X11_LOG"
+(
+  unset WAYLAND_DISPLAY DISPLAY
+  export OMA_HOST_WAYLAND_DISPLAY="wayland-host-7"
+  export PATH="$BG_X11_MOCK:$REPO_DIR/bin:$PATH"
+  export BG_X11_LOG="$BG_X11_LOG"
+  oma-use shot --out "$BG_X11_TEST/host-shot.png" >/dev/null
+)
+assert_contains "shot.host_wayland_fallback" "$(cat "$BG_X11_LOG")" "grim WAYLAND_DISPLAY=wayland-host-7"
+
 echo "ALL TESTS PASSED ($PASS assertions)"

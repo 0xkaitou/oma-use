@@ -299,7 +299,8 @@ default_border pixel 2
 gaps inner 6
 gaps outer 8
 seat seat0 hide_cursor 0
-xwayland enable
+xwayland force
+exec sh -c 'printf "BG_DISPLAY=%s\n" "\${DISPLAY:-}" > "$BG_STATE_DIR/xdisplay.env"'
 EOF
 
   # Boot isolated headless sway inside its own runtime dir + private D-Bus + isolated AT-SPI2 bus.
@@ -341,7 +342,7 @@ exec dbus-run-session -- bash -c '
 BOOT
   chmod +x "$boot_script"
 
-  rm -f "$BG_STATE_DIR/dbus.env" "$BG_ENV_FILE"
+  rm -f "$BG_STATE_DIR/dbus.env" "$BG_STATE_DIR/xdisplay.env" "$BG_ENV_FILE"
   local renderer="gles2"
   local start_ok=false
   for try_ren in gles2 pixman; do
@@ -392,12 +393,42 @@ BOOT
   [[ -r "$BG_STATE_DIR/dbus.env" ]] && { # shellcheck disable=SC1091
     source "$BG_STATE_DIR/dbus.env"; dbus_addr="${BG_DBUS:-}"; atspi_addr="${BG_ATSPI:-}"; }
 
-  # Detect Xwayland DISPLAY owned by this sway instance if present
-  local sway_pid
-  sway_pid=$(bg_systemctl show -p MainPID --value "$BG_UNIT" 2>/dev/null || true)
-  if [[ -n $sway_pid && $sway_pid != "0" ]]; then
-    xdisp=$(ps -eo ppid=,args= | awk -v p="$sway_pid" '$1==p && /Xwayland/ { for(i=2;i<=NF;i++) if($i ~ /^:[0-9]+$/) { print $i; exit } }' || true)
-  fi
+  # Detect Xwayland DISPLAY owned by this sway instance:
+  # 1) Sway writes its exact DISPLAY via xwayland force + exec into xdisplay.env (immune to wlroots double-fork reparenting).
+  # 2) Fallback: scan PIDs in this systemd unit's cgroup for Xwayland :<N>.
+  bg_detect_xdisplay_cgroup() {
+    local cg
+    cg=$(bg_systemctl show -p ControlGroup --value "$BG_UNIT" 2>/dev/null || true)
+    [[ -n $cg && -r "/sys/fs/cgroup${cg}/cgroup.procs" ]] || return 1
+    local pid cmd tok
+    while IFS= read -r pid; do
+      [[ -r "/proc/$pid/cmdline" ]] || continue
+      cmd=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)
+      [[ $cmd == *Xwayland* ]] || continue
+      for tok in $cmd; do
+        if [[ $tok =~ ^:[0-9]+$ ]]; then
+          printf '%s\n' "$tok"
+          return 0
+        fi
+      done
+    done <"/sys/fs/cgroup${cg}/cgroup.procs"
+    return 1
+  }
+  local xi cand
+  for (( xi=0; xi<15; xi++ )); do
+    cand=""
+    if [[ -r "$BG_STATE_DIR/xdisplay.env" ]]; then
+      cand=$(sed -n 's/^BG_DISPLAY=//p' "$BG_STATE_DIR/xdisplay.env" 2>/dev/null | tr -d "'\"" | head -1 || true)
+    fi
+    if [[ -z $cand ]]; then
+      cand=$(bg_detect_xdisplay_cgroup || true)
+    fi
+    if [[ -n $cand && $cand =~ ^:[0-9]+$ && -S "/tmp/.X11-unix/X${cand#:}" ]]; then
+      xdisp="$cand"
+      break
+    fi
+    sleep 0.1
+  done
 
   cat >"$BG_ENV_FILE" <<EOF
 BG_RT_DIR=$(printf '%q' "$BG_RT_DIR")
@@ -496,7 +527,11 @@ cmd_env() {
   printf 'export XDG_RUNTIME_DIR=%q\n' "$BG_RT_DIR"
   printf 'export WAYLAND_DISPLAY=%q\n' "$BG_WAYLAND_DISPLAY"
   printf 'export SWAYSOCK=%q\n' "$BG_SWAYSOCK"
-  [[ -n ${BG_DISPLAY:-} ]] && printf 'export DISPLAY=%q\n' "$BG_DISPLAY"
+  if [[ -n ${BG_DISPLAY:-} ]]; then
+    printf 'export DISPLAY=%q\n' "$BG_DISPLAY"
+  else
+    printf 'unset DISPLAY\n'
+  fi
   [[ -n ${BG_DBUS_ADDRESS:-} ]] && printf 'export DBUS_SESSION_BUS_ADDRESS=%q\n' "$BG_DBUS_ADDRESS"
   [[ -n ${BG_ATSPI_ADDRESS:-} ]] && printf 'export AT_SPI_BUS_ADDRESS=%q\n' "$BG_ATSPI_ADDRESS"
   printf 'unset HYPRLAND_INSTANCE_SIGNATURE\n'
@@ -863,7 +898,12 @@ cmd_run() {
     --setenv=MOZ_ENABLE_WAYLAND=1
     --setenv=HYPRLAND_INSTANCE_SIGNATURE=""
   )
-  [[ -n ${BG_DISPLAY:-} ]] && env_args+=(--setenv=DISPLAY="$BG_DISPLAY")
+  if [[ -n ${BG_DISPLAY:-} ]]; then
+    env_args+=(--setenv=DISPLAY="$BG_DISPLAY")
+  else
+    # Fail closed: never inherit systemd --user's live DISPLAY when isolated Xwayland is unavailable.
+    env_args+=(--property=UnsetEnvironment=DISPLAY)
+  fi
   [[ -n ${BG_DBUS_ADDRESS:-} ]] && env_args+=(--setenv=DBUS_SESSION_BUS_ADDRESS="$BG_DBUS_ADDRESS")
   if [[ -n ${BG_ATSPI_ADDRESS:-} ]]; then
     env_args+=(
