@@ -243,8 +243,20 @@ assert_contains "legacy.cursor" "$leg_log" "dispatch movecursor 100 200"
 
 echo "=== 5. Test install.sh & uninstall.sh in isolated HOME ==="
 FAKE_HOME="$TMP/home"
-mkdir -p "$FAKE_HOME/.claude/skills" "$FAKE_HOME/.codex/skills"
-HOME="$FAKE_HOME" XDG_CONFIG_HOME="$FAKE_HOME/.config" XDG_STATE_HOME="$FAKE_HOME/.local/state" "$REPO_DIR/install.sh" >/dev/null
+FAKE_OMA_BIN="$TMP/fake-omarchy-bin"
+FAKE_OMA_LOG="$TMP/fake-omarchy.log"
+mkdir -p "$FAKE_HOME/.claude/skills" "$FAKE_HOME/.codex/skills" "$FAKE_OMA_BIN"
+cat >"$FAKE_OMA_BIN/omarchy-shell" <<EOF
+#!/usr/bin/env bash
+printf 'omarchy-shell %s\n' "\$*" >>"$FAKE_OMA_LOG"
+EOF
+cat >"$FAKE_OMA_BIN/omarchy" <<EOF
+#!/usr/bin/env bash
+printf 'omarchy %s\n' "\$*" >>"$FAKE_OMA_LOG"
+EOF
+chmod +x "$FAKE_OMA_BIN/omarchy-shell" "$FAKE_OMA_BIN/omarchy"
+HOME="$FAKE_HOME" XDG_CONFIG_HOME="$FAKE_HOME/.config" XDG_STATE_HOME="$FAKE_HOME/.local/state" \
+  WAYLAND_DISPLAY="wayland-mock" PATH="$FAKE_OMA_BIN:$PATH" "$REPO_DIR/install.sh" >/dev/null
 [[ -x "$FAKE_HOME/.local/bin/oma-use" ]] || { echo "FAIL: oma-use not installed" >&2; exit 1; }
 [[ -x "$FAKE_HOME/.local/bin/oma-use-bg" ]] || { echo "FAIL: oma-use-bg not installed" >&2; exit 1; }
 [[ -x "$FAKE_HOME/.local/bin/omarchy-hyprland-window-batch" ]] || { echo "FAIL: window-batch not installed" >&2; exit 1; }
@@ -258,13 +270,32 @@ HOME="$FAKE_HOME" XDG_CONFIG_HOME="$FAKE_HOME/.config" XDG_STATE_HOME="$FAKE_HOM
 [[ -r "$FAKE_HOME/.local/state/oma-use/bg/status.json" ]] || { echo "FAIL: status.json seed missing" >&2; exit 1; }
 [[ -L "$FAKE_HOME/.claude/skills/oma-use" ]] || { echo "FAIL: claude skill link missing" >&2; exit 1; }
 [[ -L "$FAKE_HOME/.codex/skills/oma-use" ]] || { echo "FAIL: codex skill link missing" >&2; exit 1; }
+oma_inst_log=$(cat "$FAKE_OMA_LOG")
+assert_contains "install.plugin.rescan" "$oma_inst_log" "omarchy-shell shell rescanPlugins"
+assert_contains "install.plugin.enable" "$oma_inst_log" "omarchy plugin enable 0xkaitou.oma-use --section right"
 HOME="$FAKE_HOME" "$FAKE_HOME/.local/bin/oma-use" version | grep -q '^oma-use '
 (( ++PASS ))
 
-HOME="$FAKE_HOME" XDG_CONFIG_HOME="$FAKE_HOME/.config" XDG_STATE_HOME="$FAKE_HOME/.local/state" "$REPO_DIR/uninstall.sh" >/dev/null
+# Test self-symlink guard when OMA_USE_SKILL_DIR already points into a harness skills dir
+SELF_HOME="$TMP/self-home"
+mkdir -p "$SELF_HOME/.claude/skills"
+HOME="$SELF_HOME" XDG_CONFIG_HOME="$SELF_HOME/.config" XDG_STATE_HOME="$SELF_HOME/.local/state" \
+  OMA_USE_SKILL_DIR="$SELF_HOME/.claude/skills/oma-use" "$REPO_DIR/install.sh" --no-plugin >/dev/null
+[[ -d "$SELF_HOME/.claude/skills/oma-use" && ! -L "$SELF_HOME/.claude/skills/oma-use" && -r "$SELF_HOME/.claude/skills/oma-use/SKILL.md" ]] || {
+  echo "FAIL: self-symlink guard failed" >&2; exit 1;
+}
+(( ++PASS ))
+
+: >"$FAKE_OMA_LOG"
+HOME="$FAKE_HOME" XDG_CONFIG_HOME="$FAKE_HOME/.config" XDG_STATE_HOME="$FAKE_HOME/.local/state" \
+  WAYLAND_DISPLAY="wayland-mock" PATH="$FAKE_OMA_BIN:$PATH" "$REPO_DIR/uninstall.sh" >/dev/null
 [[ ! -e "$FAKE_HOME/.local/bin/oma-use" ]] || { echo "FAIL: oma-use not removed" >&2; exit 1; }
 [[ ! -e "$FAKE_HOME/.claude/skills/oma-use" ]] || { echo "FAIL: claude skill link not removed" >&2; exit 1; }
 [[ ! -e "$FAKE_HOME/.config/omarchy/plugins/0xkaitou.oma-use" ]] || { echo "FAIL: bar plugin not removed" >&2; exit 1; }
+oma_uninst_log=$(cat "$FAKE_OMA_LOG")
+assert_contains "uninstall.plugin.disable" "$oma_uninst_log" "omarchy plugin disable 0xkaitou.oma-use"
+assert_contains "uninstall.plugin.remove" "$oma_uninst_log" "omarchy bar remove 0xkaitou.oma-use"
+assert_contains "uninstall.plugin.rescan" "$oma_uninst_log" "omarchy-shell shell rescanPlugins"
 (( ++PASS ))
 
 echo "=== 6. Test v0.2 a11y ref resolution & annotation helpers ==="

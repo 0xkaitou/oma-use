@@ -60,14 +60,18 @@ install -m 0644 "$SRC_DIR/skill/SKILL.md" "$SKILL_DIR/SKILL.md"
 
 # Wire the agent skill into any installed coding-agent harness skill directories
 linked=()
+real_skill=$(realpath -m -- "$SKILL_DIR" 2>/dev/null || printf '%s' "$SKILL_DIR")
 for harness_skills in \
   "$HOME/.claude/skills" \
   "$HOME/.codex/skills" \
   "$HOME/.gemini/config/skills" \
   "$HOME/.config/opencode/skills"; do
   if [[ -d $harness_skills ]]; then
-    ln -sfn "$SKILL_DIR" "$harness_skills/oma-use"
-    linked+=("$harness_skills/oma-use")
+    target_link="$harness_skills/oma-use"
+    real_target=$(realpath -m -- "$target_link" 2>/dev/null || printf '%s' "$target_link")
+    [[ $real_target == "$real_skill" ]] && continue
+    ln -sfn "$SKILL_DIR" "$target_link"
+    linked+=("$target_link")
   fi
 done
 
@@ -86,7 +90,15 @@ if [[ $WITH_PLUGIN == true && -d "$SRC_DIR/plugin/0xkaitou.oma-use" ]]; then
   cp -r "$SRC_DIR/plugin/0xkaitou.oma-use" "$PLUGIN_DIR"
   echo "Installed Omarchy bar plugin into $PLUGIN_DIR"
   if command -v omarchy >/dev/null 2>&1 && [[ -n ${WAYLAND_DISPLAY:-} ]]; then
-    omarchy bar put 0xkaitou.oma-use --section right >/dev/null 2>&1 || true
+    # A freshly copied plugin is unknown to the running shell until it rescans,
+    # and it lands disabled, so `bar put` alone would be a silent no-op.
+    if command -v omarchy-shell >/dev/null 2>&1; then
+      omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
+    fi
+    if ! omarchy plugin enable 0xkaitou.oma-use --section right >/dev/null 2>&1; then
+      echo "Note: could not enable the bar widget automatically. Enable it with:"
+      echo "  omarchy plugin enable 0xkaitou.oma-use --section right"
+    fi
   fi
 fi
 
