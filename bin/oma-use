@@ -385,7 +385,7 @@ shot_composite_workspace() {
     title=$(jq -r ".[$idx].title // \"\"" <<<"$wins_json")
     local wfile="$tmp_dir/win-${idx}.png"
     if [[ -n $sid ]]; then
-      timeout 2 bash -c 'WAYLAND_DISPLAY="${1:-}" exec grim -T "$2" "$3"' _ "${WAYLAND_DISPLAY:-${OMA_HOST_WAYLAND_DISPLAY:-}}" "$sid" "$wfile" >/dev/null 2>&1 || true
+      timeout 2 env WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-${OMA_HOST_WAYLAND_DISPLAY:-}}" grim -T "$sid" "$wfile" >/dev/null 2>&1 || true
     fi
     if [[ -s $wfile ]]; then
       got_any=1
@@ -602,7 +602,7 @@ EOF
       # Window is on an inactive/hidden workspace: NEVER grim wrong coordinates from another workspace!
       local captured=false
       if [[ -n $stable_id ]] && shot_grim_has_toplevel; then
-        timeout 3 bash -c 'WAYLAND_DISPLAY="${1:-}" exec grim -T "$2" "$3"' _ "${WAYLAND_DISPLAY:-${OMA_HOST_WAYLAND_DISPLAY:-}}" "$stable_id" "$out" >/dev/null 2>&1 || true
+        timeout 3 env WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-${OMA_HOST_WAYLAND_DISPLAY:-}}" grim -T "$stable_id" "$out" >/dev/null 2>&1 || true
         if [[ -s $out ]]; then
           captured=true
           capture_mode="window-offscreen"

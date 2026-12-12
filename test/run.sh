@@ -629,34 +629,43 @@ printf 'wtype xdg=%s args=%s\n' "${XDG_RUNTIME_DIR:-}" "$*" >>"${BG_ENV_LOG:?}"
 MOCK
 chmod +x "$BG_ENV_MOCK/swaymsg" "$BG_ENV_MOCK/systemctl" "$BG_ENV_MOCK/grim" "$BG_ENV_MOCK/wtype"
 
-# Run inside an isolated subshell: eval env, then run status, shot, key, stop in the SAME shell!
-(
-  export PATH="$BG_ENV_MOCK:$REPO_DIR/bin:$PATH"
-  export BG_ENV_LOG="$BG_ENV_LOG"
-  export XDG_RUNTIME_DIR="$BG_HOST_RT"
-  export XDG_STATE_HOME="$BG_ENV_TEST/xdg-state"
-  export OMA_USE_BG_STATE_DIR="$BG_STATE_BASE"
-  export DBUS_SESSION_BUS_ADDRESS="unix:path=$BG_HOST_RT/host-bus"
-  unset OMA_USE_BG_BASE_RUNTIME_DIR OMA_USE_BG_HOST_DBUS OMA_USE_BG_SESSION OMA_USE_BG_RT_DIR
+# Run inside an isolated fresh shell: eval env, then run status, shot, key, stop in the SAME shell!
+env \
+  -u OMA_USE_BG_BASE_RUNTIME_DIR \
+  -u OMA_USE_BG_HOST_DBUS \
+  -u OMA_USE_BG_SESSION \
+  -u OMA_USE_BG_RT_DIR \
+  PATH="$BG_ENV_MOCK:$REPO_DIR/bin:$PATH" \
+  BG_ENV_LOG="$BG_ENV_LOG" \
+  XDG_RUNTIME_DIR="$BG_HOST_RT" \
+  XDG_STATE_HOME="$BG_ENV_TEST/xdg-state" \
+  OMA_USE_BG_STATE_DIR="$BG_STATE_BASE" \
+  DBUS_SESSION_BUS_ADDRESS="unix:path=$BG_HOST_RT/host-bus" \
+  bash -s "$BG_SESS_RT" "$BG_HOST_RT" "$BG_ENV_TEST" "$BG_SESS_STATE" <<'SUBTEST'
+set -euo pipefail
+bg_sess_rt=$1
+bg_host_rt=$2
+bg_env_test=$3
+bg_sess_state=$4
 
-  env_out=$(oma-use bg --session tear env)
-  eval "$env_out"
+env_out=$(oma-use bg --session tear env)
+eval "$env_out"
 
-  [[ "$XDG_RUNTIME_DIR" == "$BG_SESS_RT" ]] || { echo "FAIL: XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >&2; exit 1; }
-  [[ "$OMA_USE_BG_BASE_RUNTIME_DIR" == "$BG_HOST_RT" ]] || { echo "FAIL: OMA_USE_BG_BASE_RUNTIME_DIR=$OMA_USE_BG_BASE_RUNTIME_DIR" >&2; exit 1; }
+[[ "$XDG_RUNTIME_DIR" == "$bg_sess_rt" ]] || { echo "FAIL: XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >&2; exit 1; }
+[[ "$OMA_USE_BG_BASE_RUNTIME_DIR" == "$bg_host_rt" ]] || { echo "FAIL: OMA_USE_BG_BASE_RUNTIME_DIR=$OMA_USE_BG_BASE_RUNTIME_DIR" >&2; exit 1; }
 
-  # Subsequent commands in the SAME shell after eval env must work without double-nesting
-  st_out=$(oma-use bg --session tear status)
-  grep -q "^UP  1280x720" <<<"$st_out" || { echo "FAIL: post-eval status failed: $st_out" >&2; exit 1; }
-  oma-use bg --session tear shot --out "$BG_ENV_TEST/shot.png" >/dev/null
-  oma-use bg --session tear key Return >/dev/null
+# Subsequent commands in the SAME shell after eval env must work without double-nesting
+st_out=$(oma-use bg --session tear status)
+grep -q "^UP  1280x720" <<<"$st_out" || { echo "FAIL: post-eval status failed: $st_out" >&2; exit 1; }
+oma-use bg --session tear shot --out "$bg_env_test/shot.png" >/dev/null
+oma-use bg --session tear key Return >/dev/null
 
-  # Also test without OMA_USE_BG_BASE_RUNTIME_DIR AND with nested OMA_USE_BG_STATE_DIR (regex strip fallback!)
-  st_fallback=$(unset OMA_USE_BG_BASE_RUNTIME_DIR; OMA_USE_BG_STATE_DIR="$BG_SESS_STATE" oma-use bg --session tear status)
-  grep -q "^UP  1280x720" <<<"$st_fallback" || { echo "FAIL: fallback strip status failed: $st_fallback" >&2; exit 1; }
+# Also test without OMA_USE_BG_BASE_RUNTIME_DIR AND with nested OMA_USE_BG_STATE_DIR (regex strip fallback!)
+st_fallback=$(env -u OMA_USE_BG_BASE_RUNTIME_DIR OMA_USE_BG_STATE_DIR="$bg_sess_state" oma-use bg --session tear status)
+grep -q "^UP  1280x720" <<<"$st_fallback" || { echo "FAIL: fallback strip status failed: $st_fallback" >&2; exit 1; }
 
-  oma-use bg --session tear stop >/dev/null
-)
+oma-use bg --session tear stop >/dev/null
+SUBTEST
 bg_env_log_txt=$(cat "$BG_ENV_LOG")
 assert_contains "bg.eval.grim" "$bg_env_log_txt" "grim xdg=$BG_SESS_RT"
 assert_contains "bg.eval.wtype" "$bg_env_log_txt" "wtype xdg=$BG_SESS_RT"
@@ -775,13 +784,11 @@ fi
 
 # (c) Read-only oma-use shot works when WAYLAND_DISPLAY is stripped and OMA_HOST_WAYLAND_DISPLAY is set
 : >"$BG_X11_LOG"
-(
-  unset WAYLAND_DISPLAY DISPLAY
-  export OMA_HOST_WAYLAND_DISPLAY="wayland-host-7"
-  export PATH="$BG_X11_MOCK:$REPO_DIR/bin:$PATH"
-  export BG_X11_LOG="$BG_X11_LOG"
+env -u WAYLAND_DISPLAY -u DISPLAY \
+  OMA_HOST_WAYLAND_DISPLAY="wayland-host-7" \
+  PATH="$BG_X11_MOCK:$REPO_DIR/bin:$PATH" \
+  BG_X11_LOG="$BG_X11_LOG" \
   oma-use shot --out "$BG_X11_TEST/host-shot.png" >/dev/null
-)
 assert_contains "shot.host_wayland_fallback" "$(cat "$BG_X11_LOG")" "grim WAYLAND_DISPLAY=wayland-host-7"
 
 echo "ALL TESTS PASSED ($PASS assertions)"
