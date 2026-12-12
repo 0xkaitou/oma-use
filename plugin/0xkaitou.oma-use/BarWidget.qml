@@ -26,6 +26,8 @@ BarWidget {
   property int previewSerial: 0
   property bool previewToggle: false
   property string pendingShotPath: ""
+  property string actionError: ""
+  property string lastAction: ""
 
   readonly property string homeDir: Quickshell.env("HOME") || ""
   readonly property string stateHome: Quickshell.env("XDG_STATE_HOME") || (homeDir ? homeDir + "/.local/state" : "")
@@ -107,11 +109,13 @@ BarWidget {
       } else {
         root.close()
         root.previewSource = ""
+        root.actionError = ""
       }
     } catch (e) {
       root.bgActive = false
       root.windowCount = 0
       root.sessionsList = []
+      root.actionError = ""
     }
   }
 
@@ -198,11 +202,29 @@ BarWidget {
 
   Process {
     id: actionProc
+    stderr: StdioCollector { id: actionErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode === 0) {
+        root.actionError = ""
+        return
+      }
+      var raw = String(actionErr.text || "").trim()
+      var lines = raw ? raw.split("\n") : []
+      var detail = ""
+      for (var i = lines.length - 1; i >= 0; i--) {
+        var line = lines[i].trim()
+        if (line.length > 0) { detail = line; break }
+      }
+      var fallback = (root.lastAction || "action") + " failed (exit " + exitCode + ")"
+      root.actionError = root.sanitizePlain(detail || fallback, 96)
+    }
   }
 
   function runBgAction(subcmd) {
     var sess = root.currentSessionObj ? root.currentSessionObj.session : "default"
     if (!validSessionName(sess) || actionProc.running) return
+    root.actionError = ""
+    root.lastAction = subcmd
     if (subcmd === "peek") {
       actionProc.command = [root.omaUseBin, "bg", "--session", sess, "peek", "start", "--size", "520x380"]
       root.close()
@@ -228,7 +250,9 @@ BarWidget {
     text: root.bgActive
       ? (root.windowCount > 0 ? "󱄄 " + Commons.I18n.formatNumber(root.windowCount) : "󱄄")
       : ""
-    tooltipText: root.popupOpen ? "" : root.sanitizePlain(strings.t("tooltip"), 96)
+    tooltipText: root.popupOpen
+      ? ""
+      : (root.actionError !== "" ? root.actionError : root.sanitizePlain(strings.t("tooltip"), 96))
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.RightButton) {
         root.runBgAction("peek")
@@ -401,6 +425,29 @@ BarWidget {
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
           }
+        }
+      }
+
+      // Inline action error (e.g. missing wf-recorder for Pop Out)
+      Rectangle {
+        width: parent.width
+        visible: root.actionError !== ""
+        radius: Style.space(6)
+        color: Qt.alpha(Commons.Color.accent, 0.14)
+        border.color: Qt.alpha(Commons.Color.accent, 0.55)
+        border.width: 1
+        implicitHeight: errTxt.implicitHeight + Style.space(10)
+
+        Text {
+          id: errTxt
+          anchors.fill: parent
+          anchors.margins: Style.space(5)
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          text: root.actionError
+          color: Commons.Color.popups.text
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
         }
       }
 

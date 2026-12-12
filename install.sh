@@ -15,7 +15,7 @@ while [[ $# -gt 0 ]]; do
     --no-plugin) WITH_PLUGIN=false; shift ;;
     -h|--help)
       echo "Usage: install.sh [--with-deps] [--no-plugin]" >&2
-      echo "  --with-deps  Also install missing optional Omarchy packages (e.g. sway for oma-use bg)" >&2
+      echo "  --with-deps  Also install missing optional Omarchy packages (sway, wf-recorder)" >&2
       echo "  --no-plugin  Skip installing the Omarchy top-bar hover-peek plugin" >&2
       exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -117,11 +117,16 @@ case ":$PATH:" in
     ;;
 esac
 
-if [[ $WITH_DEPS == true ]] && ! command -v sway >/dev/null 2>&1; then
-  if command -v omarchy >/dev/null 2>&1; then
+if [[ $WITH_DEPS == true ]] && command -v omarchy >/dev/null 2>&1; then
+  if ! command -v sway >/dev/null 2>&1; then
     echo ""
     echo "Installing sway for oma-use bg..."
     omarchy pkg add sway || true
+  fi
+  if ! command -v wf-recorder >/dev/null 2>&1; then
+    echo ""
+    echo "Installing wf-recorder for recording and live peek..."
+    omarchy pkg add wf-recorder || true
   fi
 fi
 
@@ -132,5 +137,10 @@ if [[ -x "$BIN_DIR/oma-use" ]]; then
     echo ""
     echo "Tip: For the isolated hidden display (oma-use bg), install sway once:"
     echo "  omarchy pkg add sway"
+  fi
+  if ! command -v wf-recorder >/dev/null 2>&1; then
+    echo ""
+    echo "Tip: For recording and the live peek window (oma-use record / bg peek / bar Pop Out), install wf-recorder once:"
+    echo "  omarchy pkg add wf-recorder"
   fi
 fi

@@ -30,7 +30,7 @@ cd oma-use
 ./install.sh
 ```
 
-> **Note for `oma-use bg` (isolated hidden display):** Everything for live desktop control runs on 100% stock Omarchy packages (`hyprctl`, `jq`, `grim`, `wf-recorder`, `wtype`, `wl-clipboard`, `systemd-run`). For the isolated hidden display (`oma-use bg`), install `sway` once if not already present: `omarchy pkg add sway`.
+> **Note for `oma-use bg` & recording:** Core live desktop control runs on stock Omarchy packages (`hyprctl`, `jq`, `grim`, `wtype`, `wl-clipboard`, `systemd-run`). For the isolated hidden display (`oma-use bg`), install `sway` once (`omarchy pkg add sway`); for screen recording and the bar widget's live **Pop Out** peek window, install `wf-recorder` (`omarchy pkg add wf-recorder`) — or run `./install.sh --with-deps`.
 
 Installs into `~/.local/bin/`, `~/.local/lib/oma-use/`, and `~/.agents/skills/oma-use/` (auto-symlinking into Claude Code, Codex, Gemini/Antigravity, and OpenCode skill directories). Never modifies `/usr/share/omarchy`. Uninstall anytime with `./uninstall.sh`.
 
