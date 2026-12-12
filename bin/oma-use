@@ -68,8 +68,8 @@ Observe:
   state [--workspace ID|active] [--json]         1-call full desktop snapshot (monitors, workspace, windows+proc, layout, recording, cursor)
   windows|ls [--workspace ID|active] [--proc] [--json]
                                                  List windows sorted by workspace and position
-  shot [--monitor NAME|--window ADDR|--region X,Y,W,H] [--grid [STEP]] [--scale W] [--out FILE] [--json]
-                                                 Non-interactive Wayland screenshot (grim) with optional coordinate grid
+  shot [--monitor NAME|--workspace ID|NAME|--window ADDR|QUERY|--region X,Y,W,H] [--peek] [--grid [STEP]] [--scale W] [--out FILE] [--json]
+                                                 Non-interactive Wayland screenshot (grim) by monitor, workspace, window query, or region
 
 Window & Tiling (Hyprland 0.57+ Lua & legacy compatible, zero focus theft):
   batch [--no-restore] <op>...                   Run multiple tiling ops in ONE atomic compositor frame (~20ms)
@@ -319,39 +319,198 @@ EOF
 }
 
 # ---------- shot ----------
+shot_grim_has_toplevel() {
+  grim -h 2>&1 | grep -q -- '-T '
+}
+
+shot_peek_guard() {
+  if [[ ${OMA_USE_NO_LIVE_LAUNCH:-0} == "1" && ${OMA_ALLOW_LIVE_DISPLAY:-0} != "1" ]]; then
+    echo "oma-use shot --peek: blocked while OMA_USE_NO_LIVE_LAUNCH=1 (temporarily switching live workspaces requires OMA_ALLOW_LIVE_DISPLAY=1 when explicitly requested)." >&2
+    exit 126
+  fi
+}
+
+shot_restore_view() {
+  local prev_ws="${1:-}" prev_focus="${2:-}"
+  if [[ -n $prev_ws ]]; then
+    if [[ $prev_ws =~ ^-?[0-9]+$ ]]; then
+      oma_hypr_dispatch "hl.dsp.workspace.goto($prev_ws)" workspace "$prev_ws" >/dev/null 2>&1 || true
+    else
+      local esc_ws="${prev_ws//\\/\\\\}"
+      esc_ws="${esc_ws//\"/\\\"}"
+      oma_hypr_dispatch "hl.dsp.workspace.goto(\"$esc_ws\")" workspace "name:$prev_ws" >/dev/null 2>&1 || true
+    fi
+  fi
+  if [[ -n $prev_focus ]]; then
+    oma_hypr_dispatch "hl.dsp.focus({ window = \"address:$prev_focus\" })" focuswindow "address:$prev_focus" >/dev/null 2>&1 || true
+  fi
+}
+
+shot_goto_workspace() {
+  local target_ws="$1"
+  if [[ $target_ws =~ ^-?[0-9]+$ ]]; then
+    oma_hypr_dispatch "hl.dsp.workspace.goto($target_ws)" workspace "$target_ws" >/dev/null 2>&1
+  else
+    local esc_ws="${target_ws//\\/\\\\}"
+    esc_ws="${esc_ws//\"/\\\"}"
+    oma_hypr_dispatch "hl.dsp.workspace.goto(\"$esc_ws\")" workspace "name:$target_ws" >/dev/null 2>&1
+  fi
+}
+
+shot_composite_workspace() {
+  local out="$1" mon_json="$2" wins_json="$3"
+  local tmp_dir
+  tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/oma-use-ws-XXXXXX")
+  local got_any=0 count idx
+  count=$(jq 'length' <<<"$wins_json")
+  local entries='[]'
+  for (( idx=0; idx<count; idx++ )); do
+    local sid x y w h cls title
+    sid=$(jq -r ".[$idx].stableId // \"\"" <<<"$wins_json")
+    x=$(jq -r ".[$idx].at[0] // 0" <<<"$wins_json")
+    y=$(jq -r ".[$idx].at[1] // 0" <<<"$wins_json")
+    w=$(jq -r ".[$idx].size[0] // 0" <<<"$wins_json")
+    h=$(jq -r ".[$idx].size[1] // 0" <<<"$wins_json")
+    cls=$(jq -r ".[$idx].class // \"\"" <<<"$wins_json")
+    title=$(jq -r ".[$idx].title // \"\"" <<<"$wins_json")
+    local wfile="$tmp_dir/win-${idx}.png"
+    if [[ -n $sid ]]; then
+      timeout 2 grim -T "$sid" "$wfile" >/dev/null 2>&1 || true
+    fi
+    if [[ -s $wfile ]]; then
+      got_any=1
+    else
+      wfile=""
+    fi
+    entries=$(jq --arg file "$wfile" --argjson x "$x" --argjson y "$y" --argjson w "$w" --argjson h "$h" \
+      --arg cls "$cls" --arg title "$title" \
+      '. + [{file: $file, x: $x, y: $y, w: $w, h: $h, class: $cls, title: $title}]' <<<"$entries")
+  done
+
+  if (( got_any == 0 )); then
+    rm -rf "$tmp_dir"
+    return 1
+  fi
+
+  local mon_x mon_y mon_w mon_h
+  mon_x=$(jq -r '.x // 0' <<<"$mon_json")
+  mon_y=$(jq -r '.y // 0' <<<"$mon_json")
+  mon_w=$(jq -r '.width // 1920' <<<"$mon_json")
+  mon_h=$(jq -r '.height // 1080' <<<"$mon_json")
+
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import PIL" 2>/dev/null; then
+    python3 - "$out" "$mon_x" "$mon_y" "$mon_w" "$mon_h" "$entries" <<'PY'
+import json, sys
+from PIL import Image, ImageDraw
+out, mx, my, mw, mh, raw = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]), sys.argv[6]
+entries = json.loads(raw)
+canvas = Image.new("RGB", (max(1, mw), max(1, mh)), (18, 18, 22))
+draw = ImageDraw.Draw(canvas)
+for e in entries:
+    rx, ry = int(e["x"]) - mx, int(e["y"]) - my
+    rw, rh = max(1, int(e["w"])), max(1, int(e["h"]))
+    if e.get("file"):
+        try:
+            with Image.open(e["file"]) as im:
+                im = im.convert("RGB")
+                if im.size != (rw, rh):
+                    im = im.resize((rw, rh), Image.Resampling.LANCZOS)
+                canvas.paste(im, (rx, ry))
+                continue
+        except Exception:
+            pass
+    draw.rectangle([rx, ry, rx + rw - 1, ry + rh - 1], fill=(34, 36, 44), outline=(96, 104, 122), width=2)
+    lbl = (e.get("class") or e.get("title") or "hidden window")[:48]
+    draw.text((rx + 12, ry + 12), f"{lbl} (idle)", fill=(185, 192, 210))
+canvas.save(out, "PNG")
+PY
+    rm -rf "$tmp_dir"
+    [[ -s $out ]] && return 0 || return 1
+  elif command -v magick >/dev/null 2>&1; then
+    local magick_args=(-size "${mon_w}x${mon_h}" "xc:#121216")
+    local e_count e_i
+    e_count=$(jq 'length' <<<"$entries")
+    for (( e_i=0; e_i<e_count; e_i++ )); do
+      local ef ex ey ew eh rx ry
+      ef=$(jq -r ".[$e_i].file" <<<"$entries")
+      [[ -n $ef && -s $ef ]] || continue
+      ex=$(jq -r ".[$e_i].x" <<<"$entries")
+      ey=$(jq -r ".[$e_i].y" <<<"$entries")
+      ew=$(jq -r ".[$e_i].w" <<<"$entries")
+      eh=$(jq -r ".[$e_i].h" <<<"$entries")
+      rx=$(( ex - mon_x )); ry=$(( ey - mon_y ))
+      local ox oy
+      (( rx >= 0 )) && ox="+$rx" || ox="$rx"
+      (( ry >= 0 )) && oy="+$ry" || oy="$ry"
+      magick_args+=("(" "$ef" -resize "${ew}x${eh}!" ")" -geometry "${ox}${oy}" -composite)
+    done
+    magick "${magick_args[@]}" "$out" 2>/dev/null || true
+    rm -rf "$tmp_dir"
+    [[ -s $out ]] && return 0 || return 1
+  fi
+
+  rm -rf "$tmp_dir"
+  return 1
+}
+
 cmd_shot() {
-  local monitor="" win_addr="" region="" out="" scale="" grid=0 json=false
+  local monitor="" workspace_q="" win_q="" region="" out="" scale="" grid=0 json=false peek=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      -m|--monitor) monitor="${2:-}"; shift 2 ;;
-      --monitor=*)  monitor="${1#*=}"; shift ;;
-      -w|--window)  win_addr="${2:-}"; shift 2 ;;
-      --window=*)   win_addr="${1#*=}"; shift ;;
-      -r|--region)  region="${2:-}"; shift 2 ;;
-      --region=*)   region="${1#*=}"; shift ;;
-      -s|--scale)   scale="${2:-}"; shift 2 ;;
-      --scale=*)    scale="${1#*=}"; shift ;;
+      -m|--monitor)   monitor="${2:-}"; shift 2 ;;
+      --monitor=*)    monitor="${1#*=}"; shift ;;
+      -W|--workspace) workspace_q="${2:-}"; shift 2 ;;
+      --workspace=*)  workspace_q="${1#*=}"; shift ;;
+      -w|--window|--match) win_q="${2:-}"; shift 2 ;;
+      --window=*|--match=*) win_q="${1#*=}"; shift ;;
+      -r|--region)    region="${2:-}"; shift 2 ;;
+      --region=*)     region="${1#*=}"; shift ;;
+      --peek)         peek=true; shift ;;
+      -s|--scale)     scale="${2:-}"; shift 2 ;;
+      --scale=*)      scale="${1#*=}"; shift ;;
       --grid)
         if [[ ${2:-} =~ ^[0-9]+$ ]]; then
           grid="$2"; shift 2
         else
           grid=200; shift
         fi ;;
-      --grid=*)     grid="${1#*=}"; shift ;;
-      -o|--out)     out="${2:-}"; shift 2 ;;
-      --out=*)      out="${1#*=}"; shift ;;
-      -j|--json)    json=true; shift ;;
+      --grid=*)       grid="${1#*=}"; shift ;;
+      -o|--out)       out="${2:-}"; shift 2 ;;
+      --out=*)        out="${1#*=}"; shift ;;
+      -j|--json)      json=true; shift ;;
       -h|--help)
         cat >&2 <<'EOF'
-Usage: oma-use shot [--monitor NAME|--window ADDR|--region X,Y,W,H] [--grid [STEP]] [--scale WIDTH] [--out PATH] [--json]
+Usage: oma-use shot [options]
 
 Take an instant, non-interactive Wayland screenshot via grim (no picker, no editor, no clipboard touch).
-Defaults to the focused monitor. Use --grid [STEP] to overlay pixel coordinates.
+Defaults to the focused monitor. Never switches workspaces unless --peek is explicitly passed.
+
+Options:
+  -m, --monitor NAME           Capture a specific monitor
+  -W, --workspace ID|NAME      Capture a workspace (captures its monitor directly if visible; offscreen or --peek if hidden)
+  -w, --window ADDR|QUERY      Capture a window by hex address (0x...) or title/class/initialTitle/command query
+      --match QUERY            Alias for --window QUERY
+  -r, --region X,Y,W,H         Capture an explicit screen rectangle
+      --peek                   If a hidden window/workspace cannot be captured offscreen, briefly switch, capture, and restore
+      --grid [STEP]            Overlay pixel coordinates (default step: 200)
+  -s, --scale WIDTH            Downscale output PNG to max width (px)
+  -o, --out PATH               Output PNG path
+  -j, --json                   Print JSON metadata
 EOF
         exit 0 ;;
       *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
   done
+
+  local selectors=0
+  [[ -n $monitor ]] && (( ++selectors ))
+  [[ -n $workspace_q ]] && (( ++selectors ))
+  [[ -n $win_q ]] && (( ++selectors ))
+  [[ -n $region ]] && (( ++selectors ))
+  if (( selectors > 1 )); then
+    echo "oma-use shot: specify only one of --monitor, --workspace, --window/--match, or --region" >&2
+    exit 1
+  fi
 
   command -v grim >/dev/null 2>&1 || { echo "oma-use shot: grim is required" >&2; exit 1; }
 
@@ -360,14 +519,186 @@ EOF
   fi
   mkdir -p "$(dirname -- "$out")"
 
-  local target_desc=""
-  if [[ -n $win_addr ]]; then
-    local addr geom
-    addr=$(oma_validate_addr "$win_addr")
-    geom=$(hyprctl clients -j | jq -r --arg a "$addr" '.[] | select(.address == $a) | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"')
-    [[ -n $geom ]] || { echo "Could not resolve geometry for $addr" >&2; exit 1; }
-    grim -g "$geom" "$out"
+  local target_desc="" capture_mode="" resolved_ws="" resolved_mon="" matches_count=1
+  if [[ -n $win_q ]]; then
+    local monitors_json clients_json active_ws_ids win_obj=""
+    monitors_json=$(hyprctl monitors -j)
+    clients_json=$(hyprctl clients -j)
+    active_ws_ids=$(jq -c '[.[] | .activeWorkspace.id]' <<<"$monitors_json")
+
+    if [[ $win_q =~ ^0x[0-9a-fA-F]+$ ]]; then
+      local addr
+      addr=$(oma_validate_addr "$win_q")
+      win_obj=$(jq -c --arg a "$addr" --argjson active "$active_ws_ids" '
+        first(.[] | select((.address | ascii_downcase) == ($a | ascii_downcase)) |
+          . + {visible: (((.workspace.id as $w | $active | index($w)) != null) and (.mapped // true) and ((.hidden // false) | not))}) // empty
+      ' <<<"$clients_json")
+      [[ -n $win_obj ]] || { echo "oma-use shot: window not found: $addr" >&2; exit 1; }
+    else
+      local procs_map='{}' list_bin=""
+      list_bin=$(helper_bin omarchy-hyprland-window-list 2>/dev/null || true)
+      if [[ -n $list_bin && -x $list_bin ]]; then
+        procs_map=$("$list_bin" --proc --json 2>/dev/null | jq -c 'map({key: (.address | ascii_downcase), value: (.proc // "")}) | from_entries' 2>/dev/null || echo '{}')
+      fi
+      local ranked
+      ranked=$(jq -c --arg q "$win_q" --argjson active "$active_ws_ids" --argjson procs "$procs_map" '
+        ($q | ascii_downcase) as $ql
+        | ($ql | gsub("(?<c>[.^$*+?()\\[\\]{}|\\\\])"; "\\\(.c)")) as $qesc
+        | [ .[]
+            | ($procs[.address | ascii_downcase] // "") as $proc
+            | ([.title // "", .class // "", .initialTitle // "", .initialClass // "", $proc] | map(ascii_downcase)) as $fields
+            | (if any($fields[]; . == $ql) then 3
+               elif any($fields[]; test("(^|[^a-z0-9])" + $qesc + "([^a-z0-9]|$)")) then 2
+               elif any($fields[]; contains($ql)) then 1
+               else 0 end) as $tier
+            | select($tier > 0)
+            | (((.workspace.id as $w | $active | index($w)) != null) and (.mapped // true) and ((.hidden // false) | not)) as $vis
+            | . + {proc: $proc, tier: $tier, visible: $vis}
+          ]
+        | sort_by([(if .visible then 0 else 1 end), (0 - .tier), (.focusHistoryID // 999999)])
+      ' <<<"$clients_json")
+
+      matches_count=$(jq 'length' <<<"$ranked")
+      if (( matches_count == 0 )); then
+        echo "oma-use shot: no window matching '$win_q'" >&2
+        jq -r '.[:10][] | "  \(.address)  ws:\(.workspace.id)  \(.class // "-")  \(.title // "")"' <<<"$clients_json" >&2
+        exit 1
+      fi
+
+      win_obj=$(jq -c '.[0]' <<<"$ranked")
+      if (( matches_count > 1 )); then
+        local chosen_desc others
+        chosen_desc=$(jq -r '"\(.address) (ws:\(.workspace.id) \(.class // "-") — \(.title // ""))"' <<<"$win_obj")
+        others=$(jq -r '.[1:6] | map("\(.address) (ws:\(.workspace.id) \(.class // "-") — \(.title // ""))") | join(", ")' <<<"$ranked")
+        echo "oma-use shot: $matches_count windows matched '$win_q'; capturing $chosen_desc. Other matches: $others" >&2
+      fi
+    fi
+
+    local addr geom stable_id is_vis win_ws win_cls win_title
+    addr=$(jq -r '.address' <<<"$win_obj")
+    geom=$(jq -r '"\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"' <<<"$win_obj")
+    stable_id=$(jq -r '.stableId // ""' <<<"$win_obj")
+    is_vis=$(jq -r '.visible' <<<"$win_obj")
+    win_ws=$(jq -r '.workspace.id' <<<"$win_obj")
+    win_cls=$(jq -r '.class // "-"' <<<"$win_obj")
+    win_title=$(jq -r '.title // ""' <<<"$win_obj")
+    resolved_ws="$win_ws"
     target_desc="window:$addr"
+
+    if [[ $is_vis == "true" ]]; then
+      grim -g "$geom" "$out"
+      capture_mode="window-visible"
+    else
+      # Window is on an inactive/hidden workspace: NEVER grim wrong coordinates from another workspace!
+      local captured=false
+      if [[ -n $stable_id ]] && shot_grim_has_toplevel; then
+        timeout 3 grim -T "$stable_id" "$out" >/dev/null 2>&1 || true
+        if [[ -s $out ]]; then
+          captured=true
+          capture_mode="window-offscreen"
+        fi
+      fi
+      if [[ $captured == false ]]; then
+        rm -f "$out"
+        if [[ $peek != true ]]; then
+          echo "oma-use shot: window $addr ($win_cls — $win_title) is on hidden workspace $win_ws (not visible on any active monitor) and offscreen capture did not return a frame." >&2
+          echo "Re-run with --peek to briefly switch to workspace $win_ws, capture, and restore your workspace/focus." >&2
+          exit 1
+        fi
+        shot_peek_guard
+        local prev_ws prev_focus peek_delay
+        prev_ws=$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.id // empty' || true)
+        prev_focus=$(hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' || true)
+        peek_delay="${OMA_USE_PEEK_DELAY:-0.15}"
+        local peek_rc=0
+        if shot_goto_workspace "$win_ws"; then
+          [[ $peek_delay != "0" ]] && sleep "$peek_delay"
+          local live_geom
+          live_geom=$(hyprctl clients -j | jq -r --arg a "$addr" 'first(.[] | select((.address | ascii_downcase) == ($a | ascii_downcase)) | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])") // empty')
+          grim -g "${live_geom:-$geom}" "$out" || peek_rc=$?
+        else
+          peek_rc=1
+        fi
+        shot_restore_view "$prev_ws" "$prev_focus"
+        (( peek_rc == 0 )) || { echo "oma-use shot --peek: failed to capture window $addr on workspace $win_ws" >&2; exit 1; }
+        capture_mode="window-peek"
+      fi
+    fi
+  elif [[ -n $workspace_q ]]; then
+    local monitors_json workspaces_json vis_mon
+    monitors_json=$(hyprctl monitors -j)
+    workspaces_json=$(hyprctl workspaces -j 2>/dev/null || echo '[]')
+    vis_mon=$(jq -c --arg q "$workspace_q" '
+      first(.[] | select((.activeWorkspace.id | tostring) == $q or .activeWorkspace.name == $q)) // empty
+    ' <<<"$monitors_json")
+
+    if [[ -n $vis_mon ]]; then
+      local mon_name ws_id
+      mon_name=$(jq -r '.name' <<<"$vis_mon")
+      ws_id=$(jq -r '.activeWorkspace.id' <<<"$vis_mon")
+      grim -o "$mon_name" "$out"
+      resolved_ws="$ws_id"
+      resolved_mon="$mon_name"
+      target_desc="workspace:${ws_id}:${mon_name}"
+      capture_mode="workspace-visible"
+    else
+      local ws_obj ws_id mon_name mon_obj clients_json ws_wins
+      ws_obj=$(jq -c --arg q "$workspace_q" '
+        first(.[] | select((.id | tostring) == $q or .name == $q)) // empty
+      ' <<<"$workspaces_json")
+      if [[ -z $ws_obj && ! $workspace_q =~ ^-?[0-9]+$ ]]; then
+        echo "oma-use shot: workspace not found: $workspace_q" >&2
+        exit 1
+      fi
+      ws_id=$(jq -r --arg q "$workspace_q" '.id // $q' <<<"${ws_obj:-null}")
+      mon_name=$(jq -r '.monitor // ""' <<<"${ws_obj:-null}")
+      if [[ -z $mon_name ]]; then
+        mon_name=$(jq -r 'first(.[] | select(.focused == true) | .name) // first(.[].name) // empty' <<<"$monitors_json")
+      fi
+      [[ -n $mon_name ]] || { echo "oma-use shot: no monitor found for workspace $workspace_q" >&2; exit 1; }
+      mon_obj=$(jq -c --arg m "$mon_name" 'first(.[] | select(.name == $m)) // .[0]' <<<"$monitors_json")
+      clients_json=$(hyprctl clients -j)
+      ws_wins=$(jq -c --arg id "$ws_id" --arg q "$workspace_q" '
+        [ .[]
+          | select(((.workspace.id | tostring) == $id or .workspace.name == $q) and (.mapped // true) and ((.hidden // false) | not))
+        ] | sort_by([(if .fullscreen != 0 and .fullscreen != false then 2 elif .floating then 1 else 0 end), (0 - (.focusHistoryID // 0))])
+      ' <<<"$clients_json")
+
+      local captured=false
+      if shot_grim_has_toplevel && (( $(jq 'length' <<<"$ws_wins") > 0 )); then
+        if shot_composite_workspace "$out" "$mon_obj" "$ws_wins"; then
+          captured=true
+          capture_mode="workspace-offscreen"
+        fi
+      fi
+      if [[ $captured == false ]]; then
+        rm -f "$out"
+        if [[ $peek != true ]]; then
+          echo "oma-use shot: workspace $ws_id is hidden (not visible on any active monitor) and offscreen capture was unavailable." >&2
+          echo "Re-run with --peek to briefly switch to workspace $ws_id, capture monitor $mon_name, and restore your workspace/focus." >&2
+          exit 1
+        fi
+        shot_peek_guard
+        local prev_ws prev_focus peek_delay
+        prev_ws=$(jq -r --arg m "$mon_name" 'first(.[] | select(.name == $m) | .activeWorkspace.id) // empty' <<<"$monitors_json")
+        [[ -n $prev_ws ]] || prev_ws=$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.id // empty' || true)
+        prev_focus=$(hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' || true)
+        peek_delay="${OMA_USE_PEEK_DELAY:-0.15}"
+        local peek_rc=0
+        if shot_goto_workspace "$ws_id"; then
+          [[ $peek_delay != "0" ]] && sleep "$peek_delay"
+          grim -o "$mon_name" "$out" || peek_rc=$?
+        else
+          peek_rc=1
+        fi
+        shot_restore_view "$prev_ws" "$prev_focus"
+        (( peek_rc == 0 )) || { echo "oma-use shot --peek: failed to capture workspace $ws_id" >&2; exit 1; }
+        capture_mode="workspace-peek"
+      fi
+      resolved_ws="$ws_id"
+      resolved_mon="$mon_name"
+      target_desc="workspace:${ws_id}:${mon_name}"
+    fi
   elif [[ -n $region ]]; then
     # Accept "X,Y,W,H" or grim's "X,Y WxH"
     local geom="$region"
@@ -376,13 +707,16 @@ EOF
     fi
     grim -g "$geom" "$out"
     target_desc="region:$geom"
+    capture_mode="region"
   else
     if [[ -z $monitor ]]; then
       monitor=$(hyprctl monitors -j | jq -r 'first(.[] | select(.focused == true) | .name) // first(.[].name) // empty')
     fi
     [[ -n $monitor ]] || { echo "No monitor found" >&2; exit 1; }
     grim -o "$monitor" "$out"
+    resolved_mon="$monitor"
     target_desc="monitor:$monitor"
+    capture_mode="monitor"
   fi
 
   if (( grid > 0 )); then
@@ -410,8 +744,14 @@ EOF
         w="${BASH_REMATCH[1]}"; h="${BASH_REMATCH[2]}"
       fi
     fi
-    jq -n --arg path "$out" --arg target "$target_desc" --argjson width "$w" --argjson height "$h" --argjson bytes "$bytes" \
-      '{path: $path, target: $target, width: $width, height: $height, bytes: $bytes}'
+    jq -n --arg path "$out" --arg target "$target_desc" --arg mode "$capture_mode" \
+      --arg workspace "$resolved_ws" --arg monitor "$resolved_mon" \
+      --argjson matches "$matches_count" \
+      --argjson width "$w" --argjson height "$h" --argjson bytes "$bytes" \
+      '{path: $path, target: $target, mode: $mode, width: $width, height: $height, bytes: $bytes}
+       + (if $workspace != "" then {workspace: $workspace} else {} end)
+       + (if $monitor != "" then {monitor: $monitor} else {} end)
+       + (if $matches > 1 then {matches: $matches} else {} end)'
   else
     printf '%s\n' "$out"
   fi

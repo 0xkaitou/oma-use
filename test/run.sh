@@ -385,4 +385,191 @@ set -e
 assert_eq "bg.handoff.disabled" "$handoff_rc" "1"
 (( ++PASS ))
 
+echo "=== 9. Test natural screen/window/workspace seeing (oma-use shot) ==="
+SHOT_MOCK="$TMP/shot-mock"
+SHOT_LOG="$TMP/shot-mock.log"
+mkdir -p "$SHOT_MOCK"
+cat >"$SHOT_MOCK/hyprctl" <<'MOCK'
+#!/bin/bash
+LOG="${SHOT_LOG:?}"
+case "$1" in
+  eval) echo "ok"; exit 0 ;;
+  monitors)
+    cat <<'JSON'
+[
+  {"name":"HDMI-A-1","x":3440,"y":0,"width":3440,"height":1440,"scale":1.0,"focused":true,"activeWorkspace":{"id":3,"name":"3"}},
+  {"name":"HDMI-A-2","x":0,"y":0,"width":3440,"height":1440,"scale":1.0,"focused":false,"activeWorkspace":{"id":11,"name":"11"}}
+]
+JSON
+    exit 0 ;;
+  activeworkspace)
+    echo '{"id":3,"name":"3","monitor":"HDMI-A-1","windows":3}'
+    exit 0 ;;
+  workspaces)
+    cat <<'JSON'
+[
+  {"id":3,"name":"3","monitor":"HDMI-A-1","windows":3},
+  {"id":11,"name":"11","monitor":"HDMI-A-2","windows":1},
+  {"id":12,"name":"12","monitor":"HDMI-A-2","windows":2}
+]
+JSON
+    exit 0 ;;
+  activewindow)
+    echo '{"address":"0x3333"}'
+    exit 0 ;;
+  clients)
+    cat <<'JSON'
+[
+  {"address":"0x1111","workspace":{"id":3,"name":"3"},"monitor":0,"at":[3440,0],"size":[900,1400],"class":"brave-browser","initialClass":"brave-browser","title":"Home / X - Brave","initialTitle":"Brave","floating":false,"pinned":false,"fullscreen":0,"mapped":true,"hidden":false,"focusHistoryID":2,"stableId":"stab-1111","pid":10},
+  {"address":"0x2222","workspace":{"id":3,"name":"3"},"monitor":0,"at":[4340,0],"size":[800,700],"class":"firefox","initialClass":"firefox","title":"Firefox Docs","initialTitle":"Firefox","floating":false,"pinned":false,"fullscreen":0,"mapped":true,"hidden":false,"focusHistoryID":1,"stableId":"stab-2222","pid":11},
+  {"address":"0x3333","workspace":{"id":3,"name":"3"},"monitor":0,"at":[4340,700],"size":[800,700],"class":"foot","initialClass":"foot","title":"term-main","initialTitle":"foot","floating":false,"pinned":false,"fullscreen":0,"mapped":true,"hidden":false,"focusHistoryID":0,"stableId":"stab-3333","pid":12},
+  {"address":"0x4444","workspace":{"id":11,"name":"11"},"monitor":1,"at":[0,0],"size":[1720,1440],"class":"foot","initialClass":"foot","title":"term-side","initialTitle":"foot","floating":false,"pinned":false,"fullscreen":0,"mapped":true,"hidden":false,"focusHistoryID":3,"stableId":"stab-4444","pid":13},
+  {"address":"0x5555","workspace":{"id":12,"name":"12"},"monitor":1,"at":[0,0],"size":[1720,1440],"class":"discord","initialClass":"discord","title":"Discord Chat","initialTitle":"Discord","floating":false,"pinned":false,"fullscreen":0,"mapped":true,"hidden":false,"focusHistoryID":4,"stableId":"stab-5555","pid":14},
+  {"address":"0x6666","workspace":{"id":12,"name":"12"},"monitor":1,"at":[1720,0],"size":[1720,1440],"class":"obsidian","initialClass":"obsidian","title":"Notes Vault","initialTitle":"Obsidian","floating":false,"pinned":false,"fullscreen":0,"mapped":true,"hidden":false,"focusHistoryID":5,"stableId":"stab-6666","pid":15}
+]
+JSON
+    exit 0 ;;
+  dispatch)
+    shift
+    printf 'dispatch %s\n' "$*" >>"$LOG"
+    echo "ok"
+    exit 0 ;;
+esac
+exit 1
+MOCK
+
+cat >"$SHOT_MOCK/grim" <<'MOCK'
+#!/bin/bash
+if [[ ${1:-} == "-h" ]]; then
+  if [[ ${MOCK_GRIM_TOPLEVEL:-1} == "1" ]]; then
+    echo "  -T <identifier> Set the identifier of a foreign toplevel handle to capture."
+  else
+    echo "  -g <geometry> Set the region to capture."
+  fi
+  exit 0
+fi
+printf 'grim %s\n' "$*" >>"${SHOT_LOG:?}"
+out="${@: -1}"
+if [[ ${1:-} == "-T" && ${MOCK_GRIM_TOPLEVEL_FAIL:-0} == "1" ]]; then
+  exit 1
+fi
+python3 - "$out" <<'PY'
+import struct, sys, zlib
+def chunk(t, d):
+    return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+ihdr = struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)
+raw = b"".join(b"\x00" + b"\x14\x78\x5a" * 2 for _ in range(2))
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+with open(sys.argv[1], "wb") as f:
+    f.write(png)
+PY
+MOCK
+chmod +x "$SHOT_MOCK/hyprctl" "$SHOT_MOCK/grim"
+
+# 9a. --window raw hex (visible) -> grim -g directly, zero workspace switch
+: >"$SHOT_LOG"
+s_hex=$(SHOT_LOG="$SHOT_LOG" PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use shot --window 0x1111 --out "$TMP/s-hex.png" --json)
+assert_eq "shot.hex.target" "$(jq -r '.target' <<<"$s_hex")" "window:0x1111"
+assert_eq "shot.hex.mode" "$(jq -r '.mode' <<<"$s_hex")" "window-visible"
+assert_contains "shot.hex.grim" "$(cat "$SHOT_LOG")" "grim -g 3440,0 900x1400"
+
+# 9b. --window "X" word-boundary beats "Firefox" substring!
+: >"$SHOT_LOG"
+s_x=$(SHOT_LOG="$SHOT_LOG" PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use shot --window X --out "$TMP/s-x.png" --json)
+assert_eq "shot.query.x" "$(jq -r '.target' <<<"$s_x")" "window:0x1111"
+assert_eq "shot.query.x.mode" "$(jq -r '.mode' <<<"$s_x")" "window-visible"
+
+# 9c. --match ambiguous "foot" prefers most recently focused visible window (0x3333) & lists other matches on stderr
+: >"$SHOT_LOG"
+s_amb_err="$TMP/s-amb.err"
+s_amb=$(SHOT_LOG="$SHOT_LOG" PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use shot --match foot --out "$TMP/s-foot.png" --json 2>"$s_amb_err")
+assert_eq "shot.amb.target" "$(jq -r '.target' <<<"$s_amb")" "window:0x3333"
+assert_eq "shot.amb.matches" "$(jq -r '.matches' <<<"$s_amb")" "2"
+assert_contains "shot.amb.stderr" "$(cat "$s_amb_err")" "0x4444"
+
+# 9d. Missing window match exits 1 and lists available windows
+set +e
+s_miss=$(SHOT_LOG="$SHOT_LOG" PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use shot --window "NonExistentApp99" --out "$TMP/s-miss.png" 2>&1)
+s_miss_rc=$?
+set -e
+assert_eq "shot.miss.rc" "$s_miss_rc" "1"
+assert_contains "shot.miss.msg" "$s_miss" "no window matching 'NonExistentApp99'"
+
+# 9e. Hidden window with grim -T -> captures offscreen via grim -T with ZERO workspace switch
+: >"$SHOT_LOG"
+s_off=$(SHOT_LOG="$SHOT_LOG" MOCK_GRIM_TOPLEVEL=1 PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use shot --window Discord --out "$TMP/s-off.png" --json)
+assert_eq "shot.hidden.offscreen.target" "$(jq -r '.target' <<<"$s_off")" "window:0x5555"
+assert_eq "shot.hidden.offscreen.mode" "$(jq -r '.mode' <<<"$s_off")" "window-offscreen"
+assert_contains "shot.hidden.offscreen.grim" "$(cat "$SHOT_LOG")" "grim -T stab-5555"
+if grep -q "dispatch " "$SHOT_LOG"; then echo "FAIL: offscreen shot switched workspace!" >&2; exit 1; fi
+(( ++PASS ))
+
+# 9f. Hidden window WITHOUT offscreen frame & WITHOUT --peek -> refuses safely (NEVER grims wrong pixels!)
+: >"$SHOT_LOG"
+set +e
+s_refuse=$(SHOT_LOG="$SHOT_LOG" MOCK_GRIM_TOPLEVEL=0 PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use shot --window Discord --out "$TMP/s-refuse.png" 2>&1)
+s_refuse_rc=$?
+set -e
+assert_eq "shot.hidden.refuse.rc" "$s_refuse_rc" "1"
+assert_contains "shot.hidden.refuse.msg" "$s_refuse" "hidden workspace 12"
+assert_contains "shot.hidden.refuse.hint" "$s_refuse" "--peek"
+if grep -q "grim -g" "$SHOT_LOG"; then echo "FAIL: shot grim'd wrong coordinates for hidden window!" >&2; exit 1; fi
+(( ++PASS ))
+
+# 9g. Hidden window with --peek blocked under OMA_USE_NO_LIVE_LAUNCH=1 (rc=126)
+set +e
+s_peek_blk=$(SHOT_LOG="$SHOT_LOG" MOCK_GRIM_TOPLEVEL=0 OMA_USE_NO_LIVE_LAUNCH=1 PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use shot --window Discord --peek --out "$TMP/s-pblk.png" 2>&1)
+s_peek_blk_rc=$?
+set -e
+assert_eq "shot.peek.guard.rc" "$s_peek_blk_rc" "126"
+assert_contains "shot.peek.guard.msg" "$s_peek_blk" "OMA_USE_NO_LIVE_LAUNCH=1"
+
+# 9h. Hidden window with --peek switches to ws 12, captures, and restores ws 3 + focus 0x3333
+: >"$SHOT_LOG"
+s_peek=$(SHOT_LOG="$SHOT_LOG" MOCK_GRIM_TOPLEVEL=0 OMA_USE_PEEK_DELAY=0 PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use shot --window Discord --peek --out "$TMP/s-peek.png" --json)
+assert_eq "shot.peek.mode" "$(jq -r '.mode' <<<"$s_peek")" "window-peek"
+peek_log=$(cat "$SHOT_LOG")
+assert_contains "shot.peek.goto" "$peek_log" "dispatch hl.dsp.workspace.goto(12)"
+assert_contains "shot.peek.grim" "$peek_log" "grim -g 0,0 1720x1440"
+assert_contains "shot.peek.restore.ws" "$peek_log" "dispatch hl.dsp.workspace.goto(3)"
+assert_contains "shot.peek.restore.focus" "$peek_log" "dispatch hl.dsp.focus({ window = \"address:0x3333\" })"
+
+# 9i. --workspace 11 (visible on secondary monitor HDMI-A-2) -> grim -o HDMI-A-2 with ZERO workspace switch
+: >"$SHOT_LOG"
+s_ws_vis=$(SHOT_LOG="$SHOT_LOG" PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use shot --workspace 11 --out "$TMP/s-ws11.png" --json)
+assert_eq "shot.ws.vis.mode" "$(jq -r '.mode' <<<"$s_ws_vis")" "workspace-visible"
+assert_eq "shot.ws.vis.mon" "$(jq -r '.monitor' <<<"$s_ws_vis")" "HDMI-A-2"
+assert_contains "shot.ws.vis.grim" "$(cat "$SHOT_LOG")" "grim -o HDMI-A-2"
+if grep -q "dispatch " "$SHOT_LOG"; then echo "FAIL: visible workspace shot switched workspace!" >&2; exit 1; fi
+(( ++PASS ))
+
+# 9j. --workspace 12 (hidden on HDMI-A-2) with grim -T -> offscreen composite with ZERO workspace switch
+if python3 -c "import PIL" 2>/dev/null || command -v magick >/dev/null 2>&1; then
+  : >"$SHOT_LOG"
+  s_ws_off=$(SHOT_LOG="$SHOT_LOG" MOCK_GRIM_TOPLEVEL=1 PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use shot --workspace 12 --out "$TMP/s-ws12-off.png" --json)
+  assert_eq "shot.ws.off.mode" "$(jq -r '.mode' <<<"$s_ws_off")" "workspace-offscreen"
+  assert_contains "shot.ws.off.grim1" "$(cat "$SHOT_LOG")" "grim -T stab-5555"
+  assert_contains "shot.ws.off.grim2" "$(cat "$SHOT_LOG")" "grim -T stab-6666"
+  if grep -q "dispatch " "$SHOT_LOG"; then echo "FAIL: offscreen workspace shot switched workspace!" >&2; exit 1; fi
+  (( ++PASS ))
+fi
+
+# 9k. --workspace 12 (hidden) without grim -T -> refuses safely; with --peek -> switches, captures HDMI-A-2, restores ws 11 + focus 0x3333
+: >"$SHOT_LOG"
+set +e
+s_ws_ref=$(SHOT_LOG="$SHOT_LOG" MOCK_GRIM_TOPLEVEL=0 PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use shot --workspace 12 --out "$TMP/s-ws12-ref.png" 2>&1)
+s_ws_ref_rc=$?
+set -e
+assert_eq "shot.ws.refuse.rc" "$s_ws_ref_rc" "1"
+assert_contains "shot.ws.refuse.msg" "$s_ws_ref" "workspace 12 is hidden"
+
+: >"$SHOT_LOG"
+s_ws_pk=$(SHOT_LOG="$SHOT_LOG" MOCK_GRIM_TOPLEVEL=0 OMA_USE_PEEK_DELAY=0 PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use shot --workspace 12 --peek --out "$TMP/s-ws12-pk.png" --json)
+assert_eq "shot.ws.peek.mode" "$(jq -r '.mode' <<<"$s_ws_pk")" "workspace-peek"
+ws_pk_log=$(cat "$SHOT_LOG")
+assert_contains "shot.ws.peek.goto" "$ws_pk_log" "dispatch hl.dsp.workspace.goto(12)"
+assert_contains "shot.ws.peek.grim" "$ws_pk_log" "grim -o HDMI-A-2"
+assert_contains "shot.ws.peek.restore.ws" "$ws_pk_log" "dispatch hl.dsp.workspace.goto(11)"
+assert_contains "shot.ws.peek.restore.focus" "$ws_pk_log" "dispatch hl.dsp.focus({ window = \"address:0x3333\" })"
+
 echo "ALL TESTS PASSED ($PASS assertions)"

@@ -2,9 +2,12 @@
 name: oma-use
 description: >
   Fast, zero-dependency Computer Use CLI for Omarchy Linux (Hyprland + Wayland) with an isolated
-  hidden background display (own cursor, own keyboard, own clipboard) and 1-frame atomic tiling.
-  Use whenever the user asks to inspect or rearrange desktop windows, run/test GUI apps without
-  interrupting them, take screenshots, record the screen across turns, or discover Omarchy commands.
+  hidden background display (own cursor, own keyboard, own clipboard), instant screen/window/workspace
+  seeing (`oma-use shot`), and 1-frame atomic tiling.
+  Use whenever the user asks to look at their screen, monitor, workspace, or a specific window
+  ("look at my screen", "look at workspace 3", "look at my X window", "what's on my other monitor"),
+  inspect or rearrange desktop windows, run/test GUI apps without interrupting them, take screenshots,
+  record the screen across turns, or discover Omarchy commands.
 ---
 
 # Omarchy Computer Use (`oma-use`)
@@ -47,6 +50,22 @@ oma-use bg clean                               # close all bg windows
 oma-use bg stop
 ```
 
+## Seeing the User's Screen, Workspace, or Window (Read-Only, Zero Disruption)
+
+When the user says **"look at my screen"**, **"look at workspace 3"**, **"look at my X window"**, or **"what's on my other monitor"**, use `oma-use shot` and then read the returned PNG file — it never steals focus, never touches the clipboard, and never switches workspaces:
+
+```bash
+oma-use shot --scale 1920                      # focused monitor ("look at my screen")
+oma-use shot --monitor HDMI-A-2 --scale 1920   # specific monitor ("what's on my other monitor")
+oma-use shot --workspace 3 --scale 1920        # workspace 3 (captures its monitor if visible; offscreen grim -T composite if hidden)
+oma-use shot --window "X" --scale 1920         # match by title, class, initialTitle, command, or 0x... address
+oma-use shot --window "Brave" --json           # returns {path, target, mode, workspace, width, height, bytes}
+oma-use shot --window "Discord" --peek         # opt-in fallback ONLY if hidden & offscreen capture fails (switches, captures, restores)
+```
+
+- Hidden windows/workspaces use non-intrusive Hyprland 0.57 `grim -T <stableId>` offscreen capture first so the user's view never moves.
+- If a hidden window/workspace cannot be captured offscreen, `oma-use shot` refuses safely instead of capturing the wrong visible pixels — pass `--peek` only when the user explicitly wants you to briefly peek and restore.
+
 ## Live Desktop Control (Fast 2-Turn Workflow)
 
 When the user asks to inspect or rearrange their **live** Hyprland workspace:
@@ -67,7 +86,7 @@ oma-use windows [--workspace ID|active] [--proc] [--json]
 oma-use window focus|split|move|swap|resize|float|fullscreen|close ...
 oma-use workspace list|focus|layout|move-monitor ...
 oma-use layout save|restore|list|show|auto [on|off|status]   # save/restore exact dwindle layouts & toggle once-per-boot auto-restore
-oma-use shot [--monitor NAME|--window ADDR|--region X,Y,W,H] [--grid [200]] [--scale 1920] [--out FILE] [--json]
+oma-use shot [--monitor NAME|--workspace ID|NAME|--window ADDR|QUERY|--match Q|--region X,Y,W,H] [--peek] [--grid [200]] [--scale 1920] [--out FILE] [--json]
 oma-use record start [--monitor NAME] [--out FILE] [--audio] [--mic] [--json]
 oma-use record status [--json] && oma-use record stop [--json]
 oma-use launch [--url|--tui|--app] [--wait] [--timeout 10] [--json] <target>

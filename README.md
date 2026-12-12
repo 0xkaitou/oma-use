@@ -90,12 +90,18 @@ oma-use bg stop
 
 ## 2. Live Omarchy Desktop Control (`oma-use`)
 
-### Observe (`state`, `windows`, `shot`)
+### Observe & See (`state`, `windows`, `shot`)
+Ask your agent *"look at my screen"*, *"look at workspace 3"*, or *"look at my X window"* — `oma-use shot` captures cleanly via `grim` without stealing focus, touching the clipboard, or switching workspaces (using Hyprland 0.57 `grim -T` offscreen capture for hidden windows/workspaces, and refusing safely unless `--peek` is passed):
+
 ```bash
 oma-use state                                  # 1-call desktop snapshot (monitors, ws, windows+proc, layout, recording, cursor)
 oma-use state --json
 oma-use windows --workspace active --proc      # resolves terminal foreground commands (foot/kitty/ghostty)
-oma-use shot --window 0x55a1... --scale 1280   # non-interactive grim PNG (no picker, no editor, no clipboard touch)
+oma-use shot --scale 1920                      # focused monitor ("look at my screen")
+oma-use shot --workspace 3 --scale 1920        # workspace by ID/name (direct monitor capture if visible; offscreen if hidden)
+oma-use shot --window "X" --scale 1920         # match by title, class, initialTitle, command, or raw 0x... address
+oma-use shot --window 0x55a1... --scale 1280   # raw hex address still works identically
+oma-use shot --window "Notes" --peek           # opt-in brief switch -> capture -> restore if hidden & offscreen unavailable
 ```
 
 ### 1-Frame Atomic Tiling (`batch`, `window`, `workspace`)
