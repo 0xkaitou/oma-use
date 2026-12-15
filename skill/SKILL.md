@@ -52,14 +52,17 @@ oma-use bg stop
 
 ## Seeing the User's Screen, Workspace, or Window (Read-Only, Zero Disruption)
 
-When the user says **"look at my screen"**, **"look at workspace 3"**, **"look at my X window"**, or **"what's on my other monitor"**, use `oma-use shot` and then read the returned PNG file — it never steals focus, never touches the clipboard, and never switches workspaces:
+Use `oma-use shot` and read the returned PNG — it never steals focus, never touches the clipboard, and never switches workspaces:
+
+- **Named app or content** ("look at my tweet", "my X window", "Discord", "Brave"): go straight to `oma-use shot --window "<query>"` (1 command, ~0.3s; ranks exact/word-boundary title & class matches across all monitors and workspaces).
+- **Unnamed or multi-monitor** ("look at my screen", "what's on my other monitor"): run `oma-use state` (shows all visible monitors' windows with titles in ~25ms) or `oma-use windows` first so you don't blindly screenshot the chat terminal's focused monitor, then shoot the right `--window 0x...` or `--monitor NAME` once.
 
 ```bash
-oma-use shot --scale 1920                      # focused monitor ("look at my screen")
-oma-use shot --monitor HDMI-A-2 --scale 1920   # specific monitor ("what's on my other monitor")
-oma-use shot --workspace 3 --scale 1920        # workspace 3 (captures its monitor if visible; offscreen grim -T composite if hidden)
 oma-use shot --window "X" --scale 1920         # match by title, class, initialTitle, command, or 0x... address
 oma-use shot --window "Brave" --json           # returns {path, target, mode, workspace, width, height, bytes}
+oma-use shot --monitor HDMI-A-2 --scale 1920   # specific monitor ("what's on my other monitor")
+oma-use shot --workspace 3 --scale 1920        # workspace 3 (captures its monitor if visible; offscreen grim -T composite if hidden)
+oma-use shot --scale 1920                      # focused monitor
 oma-use shot --window "Discord" --peek         # opt-in fallback ONLY if hidden & offscreen capture fails (switches, captures, restores)
 ```
 
@@ -72,7 +75,7 @@ When the user asks to inspect or rearrange their **live** Hyprland workspace:
 
 1. **Observe in 1 call (<120ms, no screenshot needed unless reading visual content inside panes):**
    ```bash
-   oma-use state                               # monitors, active workspace, windows + --proc, layout, recording, cursor
+   oma-use state                               # monitors, visible windows across all monitors + --proc, layout, recording, cursor
    ```
 2. **Rearrange atomically in 1 compositor frame (~20ms, restores user focus automatically):**
    ```bash
@@ -82,7 +85,8 @@ When the user asks to inspect or rearrange their **live** Hyprland workspace:
 ## Full Live Command Reference
 
 ```bash
-oma-use windows [--workspace ID|active] [--proc] [--json]
+oma-use state [--workspace ID|visible|active|all] [--json]
+oma-use windows [--workspace ID|visible|active|all] [--proc] [--json]
 oma-use window focus|split|move|swap|resize|float|fullscreen|close ...
 oma-use workspace list|focus|layout|move-monitor ...
 oma-use layout save|restore|list|show|auto [on|off|status]   # save/restore exact dwindle layouts & toggle once-per-boot auto-restore

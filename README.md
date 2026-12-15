@@ -94,9 +94,9 @@ oma-use bg stop
 Ask your agent *"look at my screen"*, *"look at workspace 3"*, or *"look at my X window"* — `oma-use shot` captures cleanly via `grim` without stealing focus, touching the clipboard, or switching workspaces (using Hyprland 0.57 `grim -T` offscreen capture for hidden windows/workspaces, and refusing safely unless `--peek` is passed):
 
 ```bash
-oma-use state                                  # 1-call desktop snapshot (monitors, ws, windows+proc, layout, recording, cursor)
+oma-use state                                  # 1-call desktop snapshot (all visible monitors, windows+proc, layout, recording, cursor)
 oma-use state --json
-oma-use windows --workspace active --proc      # resolves terminal foreground commands (foot/kitty/ghostty)
+oma-use windows --workspace visible --proc     # all visible monitors (also: active, all, or workspace ID)
 oma-use shot --scale 1920                      # focused monitor ("look at my screen")
 oma-use shot --workspace 3 --scale 1920        # workspace by ID/name (direct monitor capture if visible; offscreen if hidden)
 oma-use shot --window "X" --scale 1920         # match by title, class, initialTitle, command, or raw 0x... address

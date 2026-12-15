@@ -106,14 +106,14 @@ EOF
 
 # ---------- state ----------
 cmd_state() {
-  local workspace="active" json=false
+  local workspace="visible" json=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -w|--workspace) workspace="${2:-}"; shift 2 ;;
       --workspace=*)  workspace="${1#*=}"; shift ;;
       -j|--json)      json=true; shift ;;
       -h|--help)
-        echo "Usage: oma-use state [--workspace ID|active] [--json]" >&2
+        echo "Usage: oma-use state [--workspace ID|visible|active|all] [--json]" >&2
         exit 0 ;;
       *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
@@ -154,12 +154,19 @@ cmd_state() {
       }'
   else
     jq -r 'map("\(.name) \(.width)x\(.height)@\(if .scale then (.scale|tostring) else "1" end) ws:\(.activeWorkspace.id)\(if .focused then "*" else "" end)") | "MONITORS   " + join(" | ")' <<<"$monitors"
-    local ws_id win_cnt cx cy
+    local ws_id win_cnt cx cy mon_cnt vis_ids ws_desc
     ws_id=$(jq -r '.id // "?"' <<<"$active_ws")
     win_cnt=$(jq 'length' <<<"$windows_json")
     cx=$(jq -r '.x // 0' <<<"$cursor")
     cy=$(jq -r '.y // 0' <<<"$cursor")
-    printf 'WORKSPACE  ws:%s  layout:%s  windows:%s  recording:%s  cursor:%s,%s\n' "$ws_id" "$layout" "$win_cnt" "$rec_state" "$cx" "$cy"
+    mon_cnt=$(jq 'length' <<<"$monitors")
+    vis_ids=$(jq -r '[.[] | .activeWorkspace.id] | unique | map(tostring) | join(",")' <<<"$monitors")
+    if [[ $workspace == "visible" && $mon_cnt -gt 1 ]]; then
+      ws_desc="ws:${ws_id}* (visible:${vis_ids})"
+    else
+      ws_desc="ws:${ws_id}"
+    fi
+    printf 'WORKSPACE  %s  layout:%s  windows:%s  recording:%s  cursor:%s,%s\n' "$ws_desc" "$layout" "$win_cnt" "$rec_state" "$cx" "$cy"
     "$list_bin" --workspace "$workspace" --proc
   fi
 }
@@ -173,7 +180,7 @@ cmd_window() {
 Usage: oma-use window <action> [args...]
 
 Actions:
-  list [--workspace ID|active] [--proc] [--json]
+  list [--workspace ID|visible|active|all] [--proc] [--json]
   focus <address|l|r|u|d|left|right|up|down>
   split [address] [--focus]
   move <dir|workspace:ID> [address] [--silent] [--focus]
@@ -554,17 +561,25 @@ EOF
       ranked=$(jq -c --arg q "$win_q" --argjson active "$active_ws_ids" --argjson procs "$procs_map" '
         ($q | ascii_downcase) as $ql
         | ($ql | gsub("(?<c>[.^$*+?()\\[\\]{}|\\\\])"; "\\\(.c)")) as $qesc
+        | ("(^|[^a-z0-9])" + $qesc + "([^a-z0-9]|$)") as $qword
         | [ .[]
             | ($procs[.address | ascii_downcase] // "") as $proc
-            | ([.title // "", .class // "", .initialTitle // "", .initialClass // "", $proc] | map(ascii_downcase)) as $fields
-            | (if any($fields[]; . == $ql) then 3
-               elif any($fields[]; test("(^|[^a-z0-9])" + $qesc + "([^a-z0-9]|$)")) then 2
-               elif any($fields[]; contains($ql)) then 1
+            | ($proc | ascii_downcase) as $procl
+            | ([.title // "", .class // "", .initialTitle // "", .initialClass // ""] | map(ascii_downcase)) as $primary
+            | (if any($primary[]; . == $ql) then 6
+               elif any($primary[]; test($qword)) then 5
+               elif ($procl != "" and $procl == $ql) then 4
+               elif ($procl != "" and ($procl | test($qword))) then 3
+               elif any($primary[]; contains($ql)) then 2
+               elif ($procl != "" and ($procl | contains($ql))) then 1
                else 0 end) as $tier
             | select($tier > 0)
             | (((.workspace.id as $w | $active | index($w)) != null) and (.mapped // true) and ((.hidden // false) | not)) as $vis
             | . + {proc: $proc, tier: $tier, visible: $vis}
           ]
+        | (if any(.[]; .tier >= 5) then map(select(.tier >= 3))
+           elif any(.[]; .tier >= 2) then map(select(.tier >= 2))
+           else . end)
         | sort_by([(if .visible then 0 else 1 end), (0 - .tier), (.focusHistoryID // 999999)])
       ' <<<"$clients_json")
 

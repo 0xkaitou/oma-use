@@ -1,19 +1,19 @@
 #!/bin/bash
 
 # omarchy:summary=List Hyprland windows with workspace and geometry
-# omarchy:args=[--workspace ID|active] [--proc] [--json]
-# omarchy:examples=omarchy hyprland window list | omarchy hyprland window list --workspace active --proc --json
+# omarchy:args=[--workspace ID|visible|active|all] [--proc] [--json]
+# omarchy:examples=omarchy hyprland window list | omarchy hyprland window list --workspace visible --proc --json
 
 set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-Usage: omarchy-hyprland-window-list [--workspace ID|active] [--proc] [--json]
+Usage: omarchy-hyprland-window-list [--workspace ID|visible|active|all] [--proc] [--json]
 
 List Hyprland windows sorted by workspace and screen position (x, y).
 
 Options:
-  -w, --workspace ID|active  Filter to a workspace ID (or "active")
+  -w, --workspace ID|SCOPE   Filter to a workspace ID, "visible" (all monitors), "active" (focused), or "all"
   -p, --proc                 Include running command (resolves terminal foreground process)
   -j, --json                 Emit JSON instead of a formatted table
   -h, --help                 Show this help
@@ -55,9 +55,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+visible_ws_json='null'
 if [[ $workspace == "active" ]]; then
   workspace=$(hyprctl activeworkspace -j | jq -r '.id // empty')
   [[ -n $workspace ]] || { echo "Failed to read active workspace" >&2; exit 1; }
+elif [[ $workspace == "visible" ]]; then
+  visible_ws_json=$(hyprctl monitors -j | jq -c '[.[] | .activeWorkspace.id]')
+  [[ -n $visible_ws_json && $visible_ws_json != "[]" ]] || { echo "Failed to read visible workspaces" >&2; exit 1; }
+  workspace=""
+elif [[ $workspace == "all" ]]; then
+  workspace=""
 fi
 
 active_addr=$(hyprctl activewindow -j 2>/dev/null | jq -r '.address // empty' || true)
@@ -65,8 +72,11 @@ clients=$(hyprctl clients -j)
 
 proc_map='{}'
 if [[ $show_proc == true ]]; then
-  pids=$(jq -r --arg ws "$workspace" '
-    .[] | select($ws == "" or (.workspace.id | tostring) == $ws or .workspace.name == $ws) | .pid
+  pids=$(jq -r --arg ws "$workspace" --argjson vis "$visible_ws_json" '
+    .[] | select(
+      ($vis != null and ((.workspace.id as $id | $vis | index($id)) != null))
+      or ($vis == null and ($ws == "" or (.workspace.id | tostring) == $ws or .workspace.name == $ws))
+    ) | .pid
   ' <<<"$clients" | sort -u)
 
   if [[ -n $pids ]]; then
@@ -145,7 +155,10 @@ fi
 # shellcheck disable=SC2016
 jq_filter='
   map(
-    select($ws == "" or (.workspace.id | tostring) == $ws or .workspace.name == $ws)
+    select(
+      ($vis != null and ((.workspace.id as $id | $vis | index($id)) != null))
+      or ($vis == null and ($ws == "" or (.workspace.id | tostring) == $ws or .workspace.name == $ws))
+    )
     | {
         address,
         workspace: .workspace.id,
@@ -167,9 +180,9 @@ jq_filter='
 '
 
 if [[ $json == true ]]; then
-  jq --arg ws "$workspace" --arg active "$active_addr" --arg show_proc "$show_proc" --argjson procs "$proc_map" "$jq_filter" <<<"$clients"
+  jq --arg ws "$workspace" --argjson vis "$visible_ws_json" --arg active "$active_addr" --arg show_proc "$show_proc" --argjson procs "$proc_map" "$jq_filter" <<<"$clients"
 elif [[ $show_proc == true ]]; then
-  jq -r --arg ws "$workspace" --arg active "$active_addr" --arg show_proc "$show_proc" --argjson procs "$proc_map" "$jq_filter"'
+  jq -r --arg ws "$workspace" --argjson vis "$visible_ws_json" --arg active "$active_addr" --arg show_proc "$show_proc" --argjson procs "$proc_map" "$jq_filter"'
     | .[]
     | [
         (if .focused then "*" else " " end) + .address,
@@ -184,7 +197,7 @@ elif [[ $show_proc == true ]]; then
     | @tsv
   ' <<<"$clients" | awk -F'\t' '{ printf "%-16s %-6s %-11s %-11s %-3s %-28s %-34s %s\n", $1, $2, $3, $4, $5, $6, $7, $8 }'
 else
-  jq -r --arg ws "$workspace" --arg active "$active_addr" --arg show_proc "$show_proc" --argjson procs "$proc_map" "$jq_filter"'
+  jq -r --arg ws "$workspace" --argjson vis "$visible_ws_json" --arg active "$active_addr" --arg show_proc "$show_proc" --argjson procs "$proc_map" "$jq_filter"'
     | .[]
     | [
         (if .focused then "*" else " " end) + .address,

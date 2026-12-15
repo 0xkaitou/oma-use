@@ -473,11 +473,27 @@ assert_eq "shot.hex.target" "$(jq -r '.target' <<<"$s_hex")" "window:0x1111"
 assert_eq "shot.hex.mode" "$(jq -r '.mode' <<<"$s_hex")" "window-visible"
 assert_contains "shot.hex.grim" "$(cat "$SHOT_LOG")" "grim -g 3440,0 900x1400"
 
-# 9b. --window "X" word-boundary beats "Firefox" substring!
+# 9b. --window "X" word-boundary beats "Firefox" substring and suppresses weak substring noise!
 : >"$SHOT_LOG"
-s_x=$(SHOT_LOG="$SHOT_LOG" PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use shot --window X --out "$TMP/s-x.png" --json)
+s_x_err="$TMP/s-x.err"
+s_x=$(SHOT_LOG="$SHOT_LOG" PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use shot --window X --out "$TMP/s-x.png" --json 2>"$s_x_err")
 assert_eq "shot.query.x" "$(jq -r '.target' <<<"$s_x")" "window:0x1111"
 assert_eq "shot.query.x.mode" "$(jq -r '.mode' <<<"$s_x")" "window-visible"
+assert_eq "shot.query.x.unique" "$(jq -r 'has("matches")' <<<"$s_x")" "false"
+assert_eq "shot.query.x.stderr_quiet" "$(cat "$s_x_err")" ""
+
+# 9b2. Multi-monitor oma-use state defaults to all visible monitors (ws:3 + ws:11, excluding hidden ws:12)
+st_vis_json=$(SHOT_LOG="$SHOT_LOG" PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use state --json)
+assert_eq "state.multimon.visible.len" "$(jq '.windows | length' <<<"$st_vis_json")" "4"
+st_vis_txt=$(SHOT_LOG="$SHOT_LOG" PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use state)
+assert_contains "state.multimon.header" "$st_vis_txt" "ws:3* (visible:3,11)"
+assert_contains "state.multimon.has_mon2" "$st_vis_txt" "0x4444"
+if grep -q "0x5555" <<<"$st_vis_txt"; then echo "FAIL: hidden ws:12 leaked into visible state!" >&2; exit 1; fi
+(( ++PASS ))
+st_act_json=$(SHOT_LOG="$SHOT_LOG" PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use state --workspace active --json)
+assert_eq "state.multimon.active.len" "$(jq '.windows | length' <<<"$st_act_json")" "3"
+st_all_json=$(SHOT_LOG="$SHOT_LOG" PATH="$SHOT_MOCK:$REPO_DIR/bin:$PATH" oma-use state --workspace all --json)
+assert_eq "state.multimon.all.len" "$(jq '.windows | length' <<<"$st_all_json")" "6"
 
 # 9c. --match ambiguous "foot" prefers most recently focused visible window (0x3333) & lists other matches on stderr
 : >"$SHOT_LOG"
