@@ -791,4 +791,36 @@ env -u WAYLAND_DISPLAY -u DISPLAY \
   oma-use shot --out "$BG_X11_TEST/host-shot.png" >/dev/null
 assert_contains "shot.host_wayland_fallback" "$(cat "$BG_X11_LOG")" "grim WAYLAND_DISPLAY=wayland-host-7"
 
+# (d) oma-use bg record start passes fixed-cadence -y -D -r <fps> -x yuv420p to wf-recorder
+cat >"$BG_X11_MOCK/systemctl" <<'MOCK'
+#!/bin/bash
+if [[ $* == *is-active* ]]; then exit 0; fi
+if [[ $* == *MainPID* ]]; then echo 99999; exit 0; fi
+exit 0
+MOCK
+cat >"$BG_X11_MOCK/wf-recorder" <<'MOCK'
+#!/bin/bash
+exit 0
+MOCK
+chmod +x "$BG_X11_MOCK/systemctl" "$BG_X11_MOCK/wf-recorder"
+
+: >"$BG_X11_LOG"
+PATH="$BG_X11_MOCK:$REPO_DIR/bin:$PATH" BG_X11_LOG="$BG_X11_LOG" XDG_RUNTIME_DIR="$BG_X11_HOST_RT" OMA_USE_BG_STATE_DIR="$BG_X11_STATE_BASE" \
+  oma-use bg --session withx11 record start --out "$BG_X11_TEST/rec60.mp4" >/dev/null
+rec_log60=$(cat "$BG_X11_LOG")
+assert_contains "bg.record.fixed_cadence_60" "$rec_log60" "wf-recorder -y -D -r 60 -x yuv420p -o HEADLESS-1 -f $BG_X11_TEST/rec60.mp4"
+
+: >"$BG_X11_LOG"
+PATH="$BG_X11_MOCK:$REPO_DIR/bin:$PATH" BG_X11_LOG="$BG_X11_LOG" XDG_RUNTIME_DIR="$BG_X11_HOST_RT" OMA_USE_BG_STATE_DIR="$BG_X11_STATE_BASE" \
+  oma-use bg --session withx11 record start --fps 30 --out "$BG_X11_TEST/rec30.mp4" >/dev/null
+rec_log30=$(cat "$BG_X11_LOG")
+assert_contains "bg.record.custom_fps_30" "$rec_log30" "wf-recorder -y -D -r 30 -x yuv420p -o HEADLESS-1 -f $BG_X11_TEST/rec30.mp4"
+
+if PATH="$BG_X11_MOCK:$REPO_DIR/bin:$PATH" XDG_RUNTIME_DIR="$BG_X11_HOST_RT" OMA_USE_BG_STATE_DIR="$BG_X11_STATE_BASE" \
+  oma-use bg --session withx11 record start --fps 0 --out "$BG_X11_TEST/bad.mp4" >/dev/null 2>&1; then
+  echo "FAIL: invalid --fps 0 should have exited non-zero" >&2
+  exit 1
+fi
+(( ++PASS ))
+
 echo "ALL TESTS PASSED ($PASS assertions)"

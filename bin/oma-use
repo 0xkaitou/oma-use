@@ -878,7 +878,7 @@ EOF
           mkdir -p "$(dirname -- "$out")"
           rec_out="$out"
         fi
-        local wf_args=(-o "$target_mon" -f "$rec_out")
+        local wf_args=(-y -D -r 60 -x yuv420p -o "$target_mon" -f "$rec_out")
         [[ $audio == true ]] && wf_args+=(--audio)
         systemd-run --user --quiet --collect --unit="$OMA_REC_UNIT" \
           --property=KillSignal=SIGINT \

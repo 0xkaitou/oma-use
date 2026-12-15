@@ -172,8 +172,8 @@ Own Cursor, Keyboard & Semantic UI Targeting (NEVER touches user's live seat):
 Capture, Live Peek & Proof:
   shot [--window QUERY] [--scale W] [--som] [--grid [STEP]] [--out FILE] [--json]
                                     Live screenshot (with optional Set-of-Mark tags or pixel grid)
-  record <start|stop|status> [--out FILE] [--json]
-                                    Live 60fps MP4 recording of hidden display via wf-recorder
+  record <start|stop|status> [--out FILE] [--fps N] [--json]
+                                    Live fixed-cadence 60fps MP4 recording of hidden display via wf-recorder
   peek [start|stop|status] [--size 480x360]
                                     Open a live floating corner PiP preview of the hidden display
   live-fingerprint                  Hash live Hyprland focus + cursor (for zero-interference proof)
@@ -1475,14 +1475,17 @@ cmd_record() {
   case "$sub" in
     start)
       load_bg_env
-      local out="" json=false
+      command -v wf-recorder >/dev/null 2>&1 || { echo "oma-use bg record: wf-recorder is required" >&2; exit 1; }
+      local out="" fps="60" json=false
       while [[ $# -gt 0 ]]; do
         case "$1" in
           -o|--out) out="${2:-}"; shift 2 ;;
+          --fps) fps="${2:-}"; shift 2 ;;
           -j|--json) json=true; shift ;;
           *) echo "Unknown option: $1" >&2; exit 1 ;;
         esac
       done
+      [[ $fps =~ ^[1-9][0-9]*$ ]] || { echo "oma-use bg record: --fps must be a positive integer (got: $fps)" >&2; exit 1; }
       [[ -n $out ]] || out="$HOME/Videos/oma-use-bg-$(date +%Y-%m-%d_%H-%M-%S).mp4"
       mkdir -p "$(dirname -- "$out")"
       bg_systemctl stop "$BG_REC_UNIT" 2>/dev/null || true
@@ -1492,15 +1495,15 @@ cmd_record() {
         --property=TimeoutStopSec=10 \
         --setenv=XDG_RUNTIME_DIR="$BG_RT_DIR" \
         --setenv=WAYLAND_DISPLAY="$BG_WAYLAND_DISPLAY" \
-        -- wf-recorder -o HEADLESS-1 -f "$out"
+        -- wf-recorder -y -D -r "$fps" -x yuv420p -o HEADLESS-1 -f "$out"
       local i
       for (( i=0; i<25; i++ )); do
         bg_systemctl is-active --quiet "$BG_REC_UNIT" 2>/dev/null && break
         sleep 0.1
       done
       bg_systemctl is-active --quiet "$BG_REC_UNIT" 2>/dev/null || { echo "oma-use bg record: failed to start" >&2; exit 1; }
-      jq -n --arg output "$out" --argjson startedAt "$(date +%s)" '{output: $output, startedAt: $startedAt}' >"$BG_REC_STATE"
-      [[ $json == true ]] && jq '. + {active: true}' "$BG_REC_STATE" || printf 'started  out:%s\n' "$out" ;;
+      jq -n --arg output "$out" --argjson fps "$fps" --argjson startedAt "$(date +%s)" '{output: $output, fps: $fps, startedAt: $startedAt}' >"$BG_REC_STATE"
+      [[ $json == true ]] && jq '. + {active: true}' "$BG_REC_STATE" || printf 'started  fps:%s  out:%s\n' "$fps" "$out" ;;
 
     stop)
       local json=false
@@ -1545,7 +1548,7 @@ cmd_record() {
         echo "idle"; exit 1
       fi ;;
     *)
-      echo "Usage: oma-use bg record <start|stop|status> [--out FILE] [--json]" >&2; exit 1 ;;
+      echo "Usage: oma-use bg record <start|stop|status> [--out FILE] [--fps N] [--json]" >&2; exit 1 ;;
   esac
 }
 
