@@ -73,13 +73,20 @@ oma-use shot --window "Discord" --peek         # opt-in fallback ONLY if hidden 
 
 When the user asks to inspect or rearrange their **live** Hyprland workspace:
 
-1. **Observe in 1 call (<120ms, no screenshot needed unless reading visual content inside panes):**
+1. **Observe in 1 call (<120ms, includes exact `TREE` in `arrange` DSL — no screenshot needed unless reading visual content inside panes):**
    ```bash
-   oma-use state                               # monitors, visible windows across all monitors + --proc, layout, recording, cursor
+   oma-use state                               # monitors, visible windows + --proc, live dwindle TREE, layout, recording, cursor
    ```
-2. **Rearrange atomically in 1 compositor frame (~20ms, restores user focus automatically):**
+2. **Rearrange declaratively in 1 atomic frame (~20ms, zero dwindle tree algebra, auto-pulls windows from other workspaces, restores focus):**
    ```bash
-   oma-use batch "split 0x..." "move l 0x..." "swap d 0x..." && oma-use windows --workspace active
+   # `|` = columns, `/` = vertical stack, `( )` = grouping, `:weight` = relative size (e.g. `:2`)
+   oma-use arrange --workspace 2 "0xA/0xB | 0xC | 0xD/0xE | 'Soma Messages'"
+   oma-use arrange "0xA:2 | 0xB:1" --dry-run   # preview tree + exact hyprctl batch ops
+   oma-use arrange --append-rest "0xA | 0xB"   # keep any unmentioned workspace windows in a trailing column
+   ```
+   For single tiny tweaks (one swap, resize, or split), `oma-use batch` is also available:
+   ```bash
+   oma-use batch "swap d 0x..." "resize 120 0 0x..." && oma-use windows --workspace active
    ```
 
 ## Full Live Command Reference
@@ -87,6 +94,8 @@ When the user asks to inspect or rearrange their **live** Hyprland workspace:
 ```bash
 oma-use state [--workspace ID|visible|active|all] [--json]
 oma-use windows [--workspace ID|visible|active|all] [--proc] [--json]
+oma-use arrange [-w ID|active] [--append-rest] [--focus Q] [--no-restore] [--dry-run] [--json] "<SPEC>"
+oma-use batch [--no-restore] "<op>" ...
 oma-use window focus|split|move|swap|resize|float|fullscreen|close ...
 oma-use workspace list|focus|layout|move-monitor ...
 oma-use layout save|restore|list|show|auto [on|off|status]   # save/restore exact dwindle layouts & toggle once-per-boot auto-restore

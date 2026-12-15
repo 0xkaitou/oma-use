@@ -73,6 +73,7 @@ Observe:
 
 Window & Tiling (Hyprland 0.57+ Lua & legacy compatible, zero focus theft):
   batch [--no-restore] <op>...                   Run multiple tiling ops in ONE atomic compositor frame (~20ms)
+  arrange [-w ID] [--append-rest] "<SPEC>"       Declarative 1-shot dwindle tiling (| columns, / stack, :weight)
   window|win <focus|split|move|swap|resize|float|fullscreen|close> ...
                                                  Single-window control
   workspace|ws <list|focus|layout|move-monitor> ...
@@ -130,9 +131,12 @@ cmd_state() {
     rec_state="recording"
   fi
 
-  local list_bin
+  local list_bin arrange_py trees_json="{}"
   list_bin=$(helper_bin omarchy-hyprland-window-list)
   windows_json=$("$list_bin" --workspace "$workspace" --proc --json)
+  if [[ $layout == "dwindle" ]] && arrange_py=$(lib_file oma-use-arrange.py 2>/dev/null); then
+    trees_json=$(python3 "$arrange_py" tree --from-stdin --json <<<"$windows_json" 2>/dev/null || printf '{}')
+  fi
 
   if [[ $json == true ]]; then
     jq -n \
@@ -142,6 +146,7 @@ cmd_state() {
       --argjson cursor "$cursor" \
       --arg layout "$layout" \
       --arg recording "$rec_state" \
+      --argjson trees "$trees_json" \
       --argjson windows "$windows_json" \
       '{
         monitors: ($monitors | map({name, width, height, scale, focused, activeWorkspace: .activeWorkspace.id})),
@@ -150,6 +155,7 @@ cmd_state() {
         layout: $layout,
         recording: ($recording == "recording"),
         cursor: $cursor,
+        trees: $trees,
         windows: $windows
       }'
   else
@@ -167,6 +173,7 @@ cmd_state() {
       ws_desc="ws:${ws_id}"
     fi
     printf 'WORKSPACE  %s  layout:%s  windows:%s  recording:%s  cursor:%s,%s\n' "$ws_desc" "$layout" "$win_cnt" "$rec_state" "$cx" "$cy"
+    jq -r 'to_entries | sort_by(.key | tonumber)[] | select(.value != "") | "TREE       ws:\(.key)  \(.value)"' <<<"$trees_json"
     "$list_bin" --workspace "$workspace" --proc
   fi
 }
@@ -1451,6 +1458,7 @@ case "$sub" in
   state)           cmd_state "$@" ;;
   windows|ls)      exec "$(helper_bin omarchy-hyprland-window-list)" "$@" ;;
   batch)           exec "$(helper_bin omarchy-hyprland-window-batch)" "$@" ;;
+  arrange)         exec python3 "$(lib_file oma-use-arrange.py)" arrange "$@" ;;
   window|win)      cmd_window "$@" ;;
   workspace|ws)    cmd_workspace "$@" ;;
   layout)          exec python3 "$(lib_file oma-use-layout.py)" "$@" ;;
