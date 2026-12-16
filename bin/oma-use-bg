@@ -1774,7 +1774,7 @@ XDG_RUNTIME_DIR=$(printf '%q' "$BG_RT_DIR") WAYLAND_DISPLAY=$(printf '%q' "$BG_W
   wf-recorder -o HEADLESS-1 --muxer=matroska --codec=libx264 -p preset=ultrafast -p tune=zerolatency -f /dev/stdout 2>/dev/null | \
   XDG_RUNTIME_DIR=$(printf '%q' "$live_rt") WAYLAND_DISPLAY=$(printf '%q' "$live_wd") \
   mpv --profile=low-latency --no-cache --untimed --osc=no --really-quiet \
-    --autofit=${pw}x${ph} --title=$(printf '%q' "$title") -
+    --wayland-app-id=oma-use-peek --autofit=${pw}x${ph} --title=$(printf '%q' "$title") -
 PEEK
       else
         cat >"$peek_script" <<PEEK

@@ -90,6 +90,8 @@ oma-use bg stop
 
 Chromium-family browsers launched in the background disable extensions by default so system-installed extensions cannot open extra tabs. To test an extension, pass an explicit `--load-extension` or `--disable-extensions-except` flag.
 
+The mpv PiP viewer uses the Wayland app ID `oma-use-peek` for compositor rules that float the preview and keep focus on the active window.
+
 ## 2. Live Omarchy Desktop Control (`oma-use`)
 
 ### Observe & See (`state`, `windows`, `shot`)
