@@ -257,6 +257,16 @@ bg_stop_session_units() {
   done
 }
 
+# dbus-run-session starts before Sway knows its display names. Publish them
+# only to that private bus, never to the host bus or systemd --user.
+bg_update_activation_env() {
+  local address="$1" wayland="$2" display="$3"
+  [[ -n $address && -n $wayland ]] || return 1
+  local vars=("WAYLAND_DISPLAY=$wayland")
+  [[ -n $display ]] && vars+=("DISPLAY=$display")
+  DBUS_SESSION_BUS_ADDRESS="$address" dbus-update-activation-environment "${vars[@]}"
+}
+
 cmd_start() {
   local size="1920x1080" json=false
   while [[ $# -gt 0 ]]; do
@@ -390,6 +400,7 @@ BOOT
   for f in "$BG_RT_DIR"/sway-ipc.*.sock; do
     [[ -e $f ]] && { ssock="$f"; break; }
   done
+  local BG_DBUS="" BG_ATSPI=""
   [[ -r "$BG_STATE_DIR/dbus.env" ]] && { # shellcheck disable=SC1091
     source "$BG_STATE_DIR/dbus.env"; dbus_addr="${BG_DBUS:-}"; atspi_addr="${BG_ATSPI:-}"; }
 
@@ -429,6 +440,12 @@ BOOT
     fi
     sleep 0.1
   done
+
+  if ! bg_update_activation_env "$dbus_addr" "$wdisp" "$xdisp"; then
+    echo "oma-use bg: failed to set the display on the private D-Bus session" >&2
+    bg_stop_session_units
+    exit 1
+  fi
 
   cat >"$BG_ENV_FILE" <<EOF
 BG_RT_DIR=$(printf '%q' "$BG_RT_DIR")
