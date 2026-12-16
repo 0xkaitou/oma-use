@@ -664,6 +664,7 @@ case "$cmd" in
     has_udd=false
     has_ozone=false
     has_a11y=false
+    has_extension_flags=false
     while (( $# > 0 )); do
       case "$1" in
         --user-data-dir=*)
@@ -678,6 +679,8 @@ case "$cmd" in
           has_ozone=true; out+=("$1"); shift ;;
         --force-renderer-accessibility)
           has_a11y=true; out+=("$1"); shift ;;
+        --disable-extensions|--load-extension|--load-extension=*|--disable-extensions-except|--disable-extensions-except=*)
+          has_extension_flags=true; out+=("$1"); shift ;;
         *)
           out+=("$1"); shift ;;
       esac
@@ -686,6 +689,8 @@ case "$cmd" in
     [[ $has_udd == false ]] && extra+=("--user-data-dir=$prof" "--no-first-run" "--no-default-browser-check")
     [[ $has_ozone == false ]] && extra+=("--ozone-platform=wayland")
     [[ $has_a11y == false ]] && extra+=("--force-renderer-accessibility")
+    # A fresh profile still discovers system-installed extensions.
+    [[ $has_extension_flags == false ]] && extra+=("--disable-extensions")
     exec "$real" "${extra[@]}" "${out[@]}" ;;
   firefox|firefox-esr|librewolf|zen-browser)
     prof="${OMA_USE_BG_STATE_DIR:-/tmp}/firefox-profile"
@@ -786,7 +791,7 @@ cmd_run() {
     local has_safe_profile=false arg
     case "$base" in
       chromium|chromium-browser|google-chrome|google-chrome-stable|brave|brave-browser|brave-origin|vivaldi|microsoft-edge|microsoft-edge-stable|helium)
-        local cleaned=() i=$((bin_idx + 1)) has_ozone=false has_a11y=false
+        local cleaned=() i=$((bin_idx + 1)) has_ozone=false has_a11y=false has_extension_flags=false
         while (( i < ${#cmd[@]} )); do
           arg="${cmd[$i]}"
           if [[ $arg == --user-data-dir=* ]]; then
@@ -812,6 +817,10 @@ cmd_run() {
           elif [[ $arg == "--force-renderer-accessibility" ]]; then
             has_a11y=true
             cleaned+=("$arg")
+          elif [[ $arg == --disable-extensions || $arg == --load-extension || $arg == --load-extension=* ||
+                  $arg == --disable-extensions-except || $arg == --disable-extensions-except=* ]]; then
+            has_extension_flags=true
+            cleaned+=("$arg")
           else
             cleaned+=("$arg")
           fi
@@ -823,6 +832,7 @@ cmd_run() {
         fi
         [[ $has_ozone == false ]] && extra_flags+=("--ozone-platform=wayland")
         [[ $has_a11y == false ]] && extra_flags+=("--force-renderer-accessibility")
+        [[ $has_extension_flags == false ]] && extra_flags+=("--disable-extensions")
         cmd=(
           "${cmd[@]:0:$((bin_idx + 1))}"
           "${extra_flags[@]}"
@@ -1764,7 +1774,7 @@ XDG_RUNTIME_DIR=$(printf '%q' "$BG_RT_DIR") WAYLAND_DISPLAY=$(printf '%q' "$BG_W
   wf-recorder -o HEADLESS-1 --muxer=matroska --codec=libx264 -p preset=ultrafast -p tune=zerolatency -f /dev/stdout 2>/dev/null | \
   XDG_RUNTIME_DIR=$(printf '%q' "$live_rt") WAYLAND_DISPLAY=$(printf '%q' "$live_wd") \
   mpv --profile=low-latency --no-cache --untimed --osc=no --really-quiet \
-    --autofit=${pw}x${ph} --title=$(printf '%q' "$title") -
+    --wayland-app-id=oma-use-peek --autofit=${pw}x${ph} --title=$(printf '%q' "$title") -
 PEEK
       else
         cat >"$peek_script" <<PEEK

@@ -366,6 +366,14 @@ wrap_out1=$(HOME="$TMP/fakehome" OMA_USE_BG_STATE_DIR="$BG_WRAP_DIR/state" OMA_U
   PATH="$BG_WRAP_DIR/state/bin:$BG_WRAP_DIR/real:$PATH" brave https://example.com)
 grep -q -- "--user-data-dir=$BG_WRAP_DIR/state/chromium-profile" <<<"$wrap_out1" || { echo "FAIL: wrapper did not inject isolated profile: $wrap_out1" >&2; exit 1; }
 grep -q -- "--force-renderer-accessibility" <<<"$wrap_out1" || { echo "FAIL: wrapper did not inject a11y flag: $wrap_out1" >&2; exit 1; }
+grep -qx -- "--disable-extensions" <<<"$wrap_out1" || { echo "FAIL: wrapper did not disable system-installed extensions: $wrap_out1" >&2; exit 1; }
+wrap_with_extension=$(HOME="$TMP/fakehome" OMA_USE_BG_STATE_DIR="$BG_WRAP_DIR/state" \
+  PATH="$BG_WRAP_DIR/state/bin:$BG_WRAP_DIR/real:$PATH" chromium "--load-extension=$TMP/test-extension" https://example.com)
+grep -Fxq -- "--load-extension=$TMP/test-extension" <<<"$wrap_with_extension" || { echo "FAIL: wrapper dropped requested extension: $wrap_with_extension" >&2; exit 1; }
+if grep -qx -- "--disable-extensions" <<<"$wrap_with_extension"; then
+  echo "FAIL: wrapper disabled requested extension: $wrap_with_extension" >&2
+  exit 1
+fi
 wrap_out2=$(HOME="$TMP/fakehome" OMA_USE_BG_STATE_DIR="$BG_WRAP_DIR/state" OMA_USE_BG_CHROME_PROFILE="$BG_WRAP_DIR/state/chromium-profile" \
   PATH="$BG_WRAP_DIR/state/bin:$BG_WRAP_DIR/real:$PATH" brave "--user-data-dir=$TMP/fakehome/.config/BraveSoftware/Brave-Browser" https://example.com)
 grep -q -- "--user-data-dir=$BG_WRAP_DIR/state/chromium-profile" <<<"$wrap_out2" || { echo "FAIL: wrapper did not rewrite live profile: $wrap_out2" >&2; exit 1; }
