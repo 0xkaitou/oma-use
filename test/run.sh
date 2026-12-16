@@ -341,6 +341,27 @@ assert_eq "peek.blocked.rc" "$peek_rc" "126"
 grep -q "OMA_USE_NO_LIVE_LAUNCH=1" <<<"$peek_err" || { echo "FAIL: expected guard hint in peek_err: $peek_err" >&2; exit 1; }
 (( ++PASS ))
 
+# Portal services are started by the private bus, outside the app launcher.
+(
+  # shellcheck disable=SC1090
+  source <(sed -n '/^bg_update_activation_env()/,/^}/p' "$REPO_DIR/bin/oma-use-bg")
+  export DBUS_SESSION_BUS_ADDRESS=host WAYLAND_DISPLAY=host-wayland DISPLAY=:99
+  # Called by the sourced helper.
+  # shellcheck disable=SC2329
+  dbus-update-activation-environment() {
+    printf '%s %s\n' "$DBUS_SESSION_BUS_ADDRESS" "$*" >>"$TMP/activation.log"
+  }
+  bg_update_activation_env private wayland-7 :8
+  bg_update_activation_env private wayland-7 ""
+  if bg_update_activation_env "" wayland-7 :8 || bg_update_activation_env private "" :8; then
+    echo "FAIL: accepted missing private bus or Wayland display" >&2
+    exit 1
+  fi
+  assert_eq "private portal display" "$(cat "$TMP/activation.log")" \
+    $'private WAYLAND_DISPLAY=wayland-7 DISPLAY=:8\nprivate WAYLAND_DISPLAY=wayland-7'
+)
+(( ++PASS ))
+
 BG_WRAP_DIR="$TMP/bg-wrap"
 mkdir -p "$BG_WRAP_DIR/real" "$BG_WRAP_DIR/state/bin"
 cat >"$BG_WRAP_DIR/real/chromium" <<'EOF'
