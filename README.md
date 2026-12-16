@@ -88,6 +88,8 @@ oma-use bg clean
 oma-use bg stop
 ```
 
+Chromium-family browsers launched in the background disable extensions by default so system-installed extensions cannot open extra tabs. To test an extension, pass an explicit `--load-extension` or `--disable-extensions-except` flag.
+
 ## 2. Live Omarchy Desktop Control (`oma-use`)
 
 ### Observe & See (`state`, `windows`, `shot`)
