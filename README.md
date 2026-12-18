@@ -88,6 +88,30 @@ oma-use bg clean
 oma-use bg stop
 ```
 
+### Preview a tab in an already running Chromium browser
+
+Chromium 144+ can approve a DevTools connection to a running browser. In that browser, open `chrome://inspect/#remote-debugging` and enable **Allow remote debugging for this browser instance**. Start the preview with the browser's `DevToolsActivePort` file and the exact URL of one open tab, then approve Chromium's connection prompt. [Chromium connection setup](https://developer.chrome.com/docs/devtools/agents/get-started/configuration/#automatic-connection-chrome-144)
+
+```bash
+oma-use bg --session browser start
+oma-use bg --session browser browser-preview \
+  --cdp-port-file ~/.config/chromium/DevToolsActivePort \
+  --tab-url https://example.com/
+oma-use bg --session browser peek start
+```
+
+This optional preview requires Node.js 22+ and mpv. It renders the selected tab inside the hidden display without activating the tab or sending keyboard, mouse, or clipboard input to Chromium. The preview follows navigation on the same origin and closes if the tab leaves that origin. Stop the PiP and the background session when finished, then turn off remote debugging in Chromium.
+
+For interaction, configure a trusted MCP client to run Chrome DevTools MCP against the same browser endpoint. Chromium grants browser-wide access at the connection prompt. In the MCP tools, use `list_pages` to find the exact tab URL and `select_page` with `bringToFront: false`. Then use `take_snapshot`, `fill`, and `click` with that page ID. [DevTools MCP tool reference](https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/main/docs/tool-reference.md#select_page)
+
+```bash
+mapfile -t cdp < ~/.config/chromium/DevToolsActivePort
+npx --yes chrome-devtools-mcp@latest \
+  --wsEndpoint "ws://127.0.0.1:${cdp[0]}${cdp[1]}" \
+  --no-usage-statistics --no-file-navigations --no-javascript-evaluation \
+  --no-category-performance
+```
+
 ## 2. Live Omarchy Desktop Control (`oma-use`)
 
 ### Observe & See (`state`, `windows`, `shot`)

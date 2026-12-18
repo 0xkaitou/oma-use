@@ -263,6 +263,7 @@ HOME="$FAKE_HOME" XDG_CONFIG_HOME="$FAKE_HOME/.config" XDG_STATE_HOME="$FAKE_HOM
 [[ -r "$FAKE_HOME/.local/lib/oma-use/oma-use-hypr.sh" ]] || { echo "FAIL: lib not installed" >&2; exit 1; }
 [[ -x "$FAKE_HOME/.local/lib/oma-use/oma-use-bg-pointer.py" ]] || { echo "FAIL: bg pointer helper not installed" >&2; exit 1; }
 [[ -x "$FAKE_HOME/.local/lib/oma-use/oma-use-a11y.py" ]] || { echo "FAIL: a11y helper not installed" >&2; exit 1; }
+[[ -r "$FAKE_HOME/.local/lib/oma-use/oma-use-browser-preview.mjs" ]] || { echo "FAIL: browser preview helper not installed" >&2; exit 1; }
 [[ -x "$FAKE_HOME/.local/lib/oma-use/oma-use-layout.py" ]] || { echo "FAIL: layout helper not installed" >&2; exit 1; }
 [[ -r "$FAKE_HOME/.agents/skills/oma-use/SKILL.md" ]] || { echo "FAIL: skill not installed" >&2; exit 1; }
 [[ -r "$FAKE_HOME/.config/omarchy/plugins/0xkaitou.oma-use/manifest.json" ]] || { echo "FAIL: bar plugin not installed" >&2; exit 1; }
@@ -339,6 +340,13 @@ grep -q "oma-use bg" <<<"$guard_err" || { echo "FAIL: expected oma-use bg hint i
 (( ++PASS ))
 assert_eq "peek.blocked.rc" "$peek_rc" "126"
 grep -q "OMA_USE_NO_LIVE_LAUNCH=1" <<<"$peek_err" || { echo "FAIL: expected guard hint in peek_err: $peek_err" >&2; exit 1; }
+(( ++PASS ))
+
+assert_contains "bg.browser-preview.help" "$(oma-use bg browser-preview --help)" "--cdp-port-file PATH --tab-url URL"
+if oma-use bg browser-preview --cdp-port-file "$TMP/missing-port-file" --tab-url https://example.com/ >/dev/null 2>&1; then
+  echo "FAIL: browser preview accepted a missing port file" >&2
+  exit 1
+fi
 (( ++PASS ))
 
 BG_WRAP_DIR="$TMP/bg-wrap"
