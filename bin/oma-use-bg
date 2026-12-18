@@ -176,6 +176,8 @@ Capture, Live Peek & Proof:
                                     Live fixed-cadence 60fps MP4 recording of hidden display via wf-recorder
   peek [start|stop|status] [--size 480x360]
                                     Open a live floating corner PiP preview of the hidden display
+  browser-preview --cdp-port-file PATH --tab-url URL
+                                    Show a tab from an approved running Chromium instance inside this display
   live-fingerprint                  Hash live Hyprland focus + cursor (for zero-interference proof)
 EOF
 }
@@ -1717,6 +1719,42 @@ cmd_wait() {
   exit 1
 }
 
+cmd_browser_preview() {
+  local port_file="" tab_url="" helper="" candidate node
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --cdp-port-file) port_file="${2:?Missing DevToolsActivePort path}"; shift 2 ;;
+      --tab-url) tab_url="${2:?Missing tab URL}"; shift 2 ;;
+      -h|--help)
+        echo "Usage: oma-use bg browser-preview --cdp-port-file PATH --tab-url URL"; return 0 ;;
+      *) echo "oma-use bg browser-preview: unknown option '$1'" >&2; return 1 ;;
+    esac
+  done
+  if [[ ! -r $port_file || -z $tab_url ]]; then
+    echo "oma-use bg browser-preview: provide the browser's readable DevToolsActivePort file and exact tab URL" >&2
+    return 1
+  fi
+  port_file=$(realpath -- "$port_file")
+  for candidate in \
+    "$OMA_USE_BIN_DIR/../lib/oma-use-browser-preview.mjs" \
+    "$OMA_USE_BIN_DIR/../lib/oma-use/oma-use-browser-preview.mjs"; do
+    if [[ -r $candidate ]]; then
+      helper="$candidate"
+      break
+    fi
+  done
+  if [[ -z $helper ]] || ! node=$(command -v node) || ! command -v mpv >/dev/null; then
+    echo "oma-use bg browser-preview: the preview helper, Node.js 22+ and mpv are required" >&2
+    return 1
+  fi
+  cmd_run -- bash -c '
+    set -o pipefail
+    "$1" "$2" "$3" "$4" | mpv --no-config --no-cache --untimed --osc=no --really-quiet \
+      --demuxer=lavf --demuxer-lavf-format=mjpeg --demuxer-lavf-probesize=32KiB \
+      --demuxer-lavf-analyzeduration=0.1 --title="oma-use browser preview" -
+  ' browser-preview "$node" "$helper" "$port_file" "$tab_url"
+}
+
 cmd_peek() {
   local sub="${1:-start}"
   shift || true
@@ -1844,6 +1882,7 @@ case "$sub" in
   shot|screenshot)   cmd_shot "$@" ;;
   record|rec)        cmd_record "$@" ;;
   peek)              cmd_peek "$@" ;;
+  browser-preview)   cmd_browser_preview "$@" ;;
   live-fingerprint)  cmd_live_fingerprint "$@" ;;
   *) echo "oma-use bg: unknown command '$sub' (run 'oma-use bg --help')" >&2; exit 1 ;;
 esac

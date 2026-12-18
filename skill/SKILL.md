@@ -50,6 +50,8 @@ oma-use bg clean                               # close all bg windows
 oma-use bg stop
 ```
 
+For an already running Chromium tab, `oma-use bg browser-preview --cdp-port-file PATH --tab-url URL` mirrors the exact tab into the hidden display after the user approves Chromium's DevTools connection. Use `peek start` to show the mirror. This preview follows same-origin navigation and sends no input to the browser. Keep normal background launches on isolated profiles.
+
 ## Seeing the User's Screen, Workspace, or Window (Read-Only, Zero Disruption)
 
 Use `oma-use shot` and read the returned PNG — it never steals focus, never touches the clipboard, and never switches workspaces:
